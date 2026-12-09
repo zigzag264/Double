@@ -168,7 +168,8 @@ def _tint(model_id):
 
 def _build_predictions_html(pred, latest_period="", next_period="", top_by_model=None,
                             data_stale=False, hist=None):
-    """模型推荐 HTML（含过期检测；每个模型只展示历史准确率前 3 种策略）。
+    """模型推荐 HTML（含过期检测；每个模型先按历史准确率取前 3 种策略，
+    再只保留其中历史累计红球最多的前 2 种策略，删除累计红球最少的策略）。
 
     整体以单个表格展示全部「模型+策略」预测；模型按其历史累计红球命中
     （展示策略的 redTotal 之和）从高到低排列。
@@ -199,6 +200,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     for order, m in enumerate(models):
         model_id = m.get("model_id") or m.get("model_name", "")
         predictions = _filter_model_predictions(m, top_by_model, TOP_STRATEGIES_PER_MODEL)
+        predictions = _keep_top_red_strategies(predictions, model_id, stats, MODEL_RECOMMEND_PER_MODEL)
         total = 0
         for g in predictions:
             st = stats.get(f"{model_id}|{g.get('strategy', '—')}")
@@ -245,7 +247,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(models)} · 每组策略: {TOP_STRATEGIES_PER_MODEL} · 共 {total_groups} 组 · 按模型历史累计红球降序
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(models)} · 每组策略: {MODEL_RECOMMEND_PER_MODEL} · 共 {total_groups} 组 · 按模型历史累计红球降序
     </div>
     {table}'''
 
@@ -281,6 +283,28 @@ def _row(rank, cells):
 
 
 TOP_STRATEGIES_PER_MODEL = 3
+# 模型推荐板块每个模型仅保留累计红球最多的前 2 种策略（删除累计红球最少的策略）
+MODEL_RECOMMEND_PER_MODEL = 2
+
+
+def _keep_top_red_strategies(predictions, model_id, stats, limit):
+    """从候选策略中只保留历史累计红球最多的前 limit 个，保持原有顺序。
+
+    无历史命中数据时各策略累计红球视为 0，按原顺序保留前 limit 个。
+    """
+    if len(predictions) <= limit:
+        return predictions
+    ranked = sorted(
+        range(len(predictions)),
+        key=lambda i: (
+            -stats.get(
+                f"{model_id}|{predictions[i].get('strategy', '—')}", {}
+            ).get("redTotal", 0),
+            i,
+        ),
+    )
+    keep = set(ranked[:limit])
+    return [g for i, g in enumerate(predictions) if i in keep]
 
 
 def _top_strategies_by_model(hist, limit=TOP_STRATEGIES_PER_MODEL):
@@ -1013,7 +1037,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {_build_recommendations_html(hist, pred, latest_period, limit=5, top_by_model=top_by_model, data_stale=data_stale)}
         {_SECTION.format("🏅 最佳组合 Top 10（总球数/红球数去重 ≥4 · 近六期预测总数去重 · 含下期红球预测）")}
         {best_combo_html}
-        {_SECTION.format("🔮 模型推荐（前 3 策略 · 30 组）")}
+        {_SECTION.format("🔮 模型推荐（前 2 策略 · 20 组）")}
         {_build_predictions_html(pred, latest_period, next_period, top_by_model=top_by_model, data_stale=data_stale, hist=hist)}
       </div>
       <div style="background:#f8fafc;padding:16px 24px;text-align:center;border-top:1px solid #e2e8f0;border-radius:0 0 12px 12px">
