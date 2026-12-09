@@ -709,22 +709,24 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             f'{head} {tail}{stat}</div>'
         )
 
-    # 最近三期预测红球索引：每期 {(model_id, strategy): [红球...]}
+    # 最近三期正确命中红球索引：每期 {(model_id, strategy): [命中红球...]}
     recent_maps = []
     for rec in records[:3]:
         mp = {}
         for m in rec.get("models", []):
             mid = m.get("model_id") or m.get("model_name", "")
             for p in m.get("predictions", []):
-                mp[(mid, p.get("strategy", "—"))] = [str(b).zfill(2) for b in p.get("red_balls", [])]
+                hr = p.get("hit_result") or {}
+                mp[(mid, p.get("strategy", "—"))] = [str(b).zfill(2) for b in hr.get("red_hits", [])]
         recent_maps.append(mp)
 
-    def _recent_pred_reds(k1, k2):
-        """组合内两个策略最近三期的预测红球：返回 (去重并集数, 不去重总数, 有数据的期数)。"""
+    def _recent_hit_reds(k1, k2):
+        """组合内两个策略最近三期预测正确（命中）的红球：返回 (去重并集数, 不去重总数, 有数据的期数)。"""
         union, total, periods = set(), 0, 0
         for mp in recent_maps:
+            present = (k1 in mp) or (k2 in mp)
             reds = list(mp.get(k1, [])) + list(mp.get(k2, []))
-            if reds:
+            if present:
                 periods += 1
                 total += len(reds)
                 union.update(reds)
@@ -738,7 +740,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             _combo_line("A", "#2563eb", n1, s1, k1)
             + _combo_line("B", "#3b82f6", n2, s2, k2)
         )
-        recent_uniq, recent_total, recent_periods = _recent_pred_reds(k1, k2)
+        recent_uniq, recent_total, recent_periods = _recent_hit_reds(k1, k2)
         recent_txt = f"{recent_uniq} / {recent_total} 球" if recent_periods else "—"
         cells = (
             f'<td style="padding:6px 8px">{combo}</td>'
@@ -757,12 +759,12 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         f'两两组合不同「模型+策略」，同一期命中红球去重后 ≥{min_red_hits} 球计 1 次；'
         f'按 ≥{min_red_hits} 红球次数、组合去重后最高命中、组合内模型累计红球排序；'
         f'榜单内每个模型+策略最多出现两次；共统计 {stat_periods} 期，展示前 {len(arr)} 名；'
-        f'近3期红球为组合内两策略最近三期的预测红球（去重=三期并集，不去重=三期累加总数）；'
+        f'近3期正确红球为组合内两策略最近三期预测正确的红球（去重=三期并集，不去重=三期累加总数）；'
         f'每组末尾「红X球/Y期」为该模型·策略历史累计红球命中/统计期数{pred_note}</div>'
     )
     return note + _render_table(
         ["#", "最佳组合（模型+策略）与下期红球预测", "≥4红球次数", "最高命中（去重）",
-         "近3期红球<br>(去重/不去重)"], rows
+         "近3期正确红球<br>(去重/不去重)"], rows
     )
 
 
