@@ -84,6 +84,13 @@ def validate_data(data):
         warnings.append("预测文件加载失败，预测栏将显示为空")
     elif not pred.get("models"):
         warnings.append("暂无可用预测数据")
+    elif len(pred.get("models", [])) < 10:
+        # 模型生成异常时可能整条缺失（如 EWMA 曾因重复组被丢弃），显式告警而非静默留空
+        names = "、".join(str(m.get("model_name", m.get("model_id", "?"))) for m in pred["models"])
+        warnings.append(
+            f"预测模型数量不足：仅 {len(pred['models'])} 个（应为 10 个），"
+            f"可能有模型生成为空。当前模型：{names}"
+        )
     hist = data.get("hit_history")
     if hist is None:
         warnings.append("命中历史文件加载失败，命中栏将显示为空")

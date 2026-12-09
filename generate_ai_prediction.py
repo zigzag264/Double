@@ -246,13 +246,32 @@ def generate_predictions() -> Dict[str, Any]:
     if stats_predictions:
         # 先做去重/防复读后处理，再严格校验格式
         valid_stats = []
-        for sm in stats_predictions:
-            sm = post_process_prediction(sm, lottery_data.get("data", []))
-            if validate_prediction(sm):
-                valid_stats.append(sm)
+        failed = []
+        try:
+            for sm in stats_predictions:
+                sm = post_process_prediction(sm, lottery_data.get("data", []))
+                if validate_prediction(sm):
+                    valid_stats.append(sm)
+                else:
+                    failed.append(sm.get("model_name") or sm.get("model_id") or "?")
+        except Exception:
+            # 后处理异常（如无法生成唯一组合）同样按硬失败处理，避免推送缺失模型的数据
+            if archived:
+                print("  ℹ️  旧预测已被归档，正在清空 ai_predictions.json...")
+                _clear_predictions_file()
+            raise
         all_predictions.extend(valid_stats)
         names = "、".join(sm["model_name"] for sm in valid_stats)
         print(f"  ✓ 统计模型通过校验 {len(valid_stats)}/{len(stats_predictions)} 个: {names}\n")
+        if failed:
+            # 硬失败：任何模型校验未通过都中止，避免把缺模型的预测写入并推送（邮件会显示为空白）
+            if archived:
+                print("  ℹ️  旧预测已被归档，正在清空 ai_predictions.json...")
+                _clear_predictions_file()
+            raise RuntimeError(
+                f"统计模型校验未通过 {len(failed)} 个: {'、'.join(failed)}；"
+                f"为避免推送缺失模型的预测，已中止本次生成"
+            )
     else:
         print("  ⚠️  统计模型预测为空（历史数据不足），跳过\n")
 
@@ -382,6 +401,57 @@ def _normalize_balls(prediction: Dict[str, Any]) -> None:
             g["blue_ball"] = f"{int(blue):02d}"
 
 
+def _red_zone(n: int) -> int:
+    """红球所在区间：1-11 / 12-22 / 23-33。"""
+    return 0 if n <= 11 else 1 if n <= 22 else 2
+
+
+def _find_unique_reds(reds: list, blue: str, seen_keys: set):
+    """返回不与 seen_keys 冲突的新红球（已排序）。
+
+    先尝试「换 1 个号码」，失败则兜底「换 2 个号码」；仍无解则抛错，
+    绝不再静默返回重复组合（否则会被 validate_prediction 拒绝、整模型丢失）。
+    优先同区间、数值最接近的可用号码。
+    """
+    all_reds = [f"{i:02d}" for i in range(1, 34)]
+
+    def candidates_for(pos):
+        n = int(reds[pos])
+        return sorted(
+            (c for c in all_reds if c not in reds),
+            key=lambda c: (_red_zone(int(c)) != _red_zone(n), abs(int(c) - n)),
+        )
+
+    # 1) 换 1 个号码
+    for pos in range(len(reds)):
+        for cand in candidates_for(pos):
+            new_reds = list(reds)
+            new_reds[pos] = cand
+            new_reds.sort()
+            if (tuple(new_reds), blue) not in seen_keys:
+                return new_reds
+
+    # 2) 兜底：换 2 个号码
+    for i in range(len(reds)):
+        for j in range(i + 1, len(reds)):
+            for ci in candidates_for(i):
+                for cj in candidates_for(j):
+                    if ci == cj:
+                        continue
+                    new_reds = list(reds)
+                    new_reds[i] = ci
+                    new_reds[j] = cj
+                    new_reds.sort()
+                    if len(set(new_reds)) != len(new_reds):
+                        continue
+                    if (tuple(new_reds), blue) not in seen_keys:
+                        return new_reds
+
+    raise RuntimeError(
+        f"无法为预测组生成唯一红球组合（blue={blue}, reds={reds}）"
+    )
+
+
 def post_process_prediction(prediction: Dict[str, Any], history_data: list) -> Dict[str, Any]:
     """
     对模型预测进行后处理：
@@ -467,6 +537,21 @@ def post_process_prediction(prediction: Dict[str, Any], history_data: list) -> D
         variant["description"] = template.get("description", "")
         repaired.append(variant)
         print(f"    ⚠️  补齐第 {len(repaired)} 组预测")
+
+    # 4. 最终去重：防复读修复与补齐都是确定性替换，可能把原本不同的组合修成完全相同；
+    #    重复则换号，否则 validate_prediction 的「完全重复组」检查会拒绝整个模型（如 EWMA 曾整体丢失）
+    seen_keys = set()
+    deduped = []
+    for g in repaired:
+        key = (tuple(g["red_balls"]), g["blue_ball"])
+        if key in seen_keys:
+            new_reds = _find_unique_reds(g["red_balls"], g["blue_ball"], seen_keys)
+            g["red_balls"] = new_reds
+            key = (tuple(new_reds), g["blue_ball"])
+            print(f"    ⚠️  出现重复组 (策略: {g['strategy']})，已换号去重")
+        seen_keys.add(key)
+        deduped.append(g)
+    repaired = deduped
 
     # 重新编号 group_id
     for i, g in enumerate(repaired):
