@@ -682,31 +682,30 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             for p in model.get("predictions", []):
                 pred_map[(model_id, p.get("strategy", ""))] = p
 
-    def _combo_line(label, color, name, strategy, key):
-        """单组「模型·策略 + 下期红球预测 + 累计红球/期数」压成一行（不换行）。"""
-        head = (
-            f'<span style="color:{color};font-weight:700">{label}</span> '
-            f'{html.escape(str(name))}·{html.escape(str(strategy))}'
-        )
+    # A/B 两行用同一嵌套表格 + 固定列宽排版，保证预测号码上下/跨行对齐（字号不变）
+    def _combo_row(label, color, name, strategy, key):
         p = pred_map.get(key)
         if p and p.get("red_balls"):
             reds = " ".join(html.escape(str(x)) for x in p["red_balls"])
-            tail = (
+            reds_html = (
                 f'<span style="font-family:Consolas,Menlo,monospace;color:#dc2626;'
                 f'letter-spacing:.2px">{reds}</span>'
             )
         else:
-            msg = "（下期无该策略预测）" if pred_valid else "（当前预测已过期）"
-            tail = f'<span style="font-size:10px;color:#94a3b8">{msg}</span>'
+            msg = "下期无预测" if pred_valid else "预测已过期"
+            reds_html = f'<span style="font-size:10px;color:#94a3b8">{msg}</span>'
         st = entry_stats.get(f"{key[0]}|{key[1]}")
-        stat = (
-            f'<span style="color:#64748b;margin-left:6px">'
-            f'红{st["redTotal"]}球/{st["games"]}期</span>'
+        stat_html = (
+            f'<span style="color:#64748b">红{st["redTotal"]}/{st["games"]}</span>'
             if st else ""
         )
         return (
-            f'<div style="font-size:11px;color:#1e293b;line-height:1.7;white-space:nowrap">'
-            f'{head} {tail}{stat}</div>'
+            f'<tr>'
+            f'<td style="width:14px;vertical-align:middle;color:{color};font-weight:700;white-space:nowrap">{label}</td>'
+            f'<td style="width:106px;padding-right:6px;vertical-align:middle;color:#1e293b;white-space:nowrap">{html.escape(str(name))}·{html.escape(str(strategy))}</td>'
+            f'<td style="width:114px;padding-right:6px;vertical-align:middle;white-space:nowrap">{reds_html}</td>'
+            f'<td style="vertical-align:middle;white-space:nowrap">{stat_html}</td>'
+            f'</tr>'
         )
 
     # 最近三期正确命中红球索引：每期 {(model_id, strategy): [命中红球...]}
@@ -737,15 +736,17 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         n1, s1, n2, s2 = e["names"]
         k1, k2 = e["keys"]
         combo = (
-            _combo_line("A", "#2563eb", n1, s1, k1)
-            + _combo_line("B", "#3b82f6", n2, s2, k2)
+            '<table style="width:100%;table-layout:fixed;border-collapse:collapse;'
+            'font-size:11px;line-height:1.7">'
+            + _combo_row("A", "#2563eb", n1, s1, k1)
+            + _combo_row("B", "#3b82f6", n2, s2, k2)
+            + '</table>'
         )
         recent_uniq, recent_total, recent_periods = _recent_hit_reds(k1, k2)
         recent_txt = f"{recent_uniq} / {recent_total} 球" if recent_periods else "—"
         cells = (
             f'<td style="padding:6px 8px">{combo}</td>'
             f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#dc2626;font-size:12px">{e["red4"]} 次</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#ef4444;font-size:12px">{e["max"]} 球</td>'
             f'<td style="padding:6px 8px;text-align:center;color:#0f766e;font-size:12px;white-space:nowrap">{recent_txt}</td>'
         )
         rows.append(_row(i, cells))
@@ -757,14 +758,13 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
         f'两两组合不同「模型+策略」，同一期命中红球去重后 ≥{min_red_hits} 球计 1 次；'
-        f'按 ≥{min_red_hits} 红球次数、组合去重后最高命中、组合内模型累计红球排序；'
+        f'按 ≥{min_red_hits} 红球次数、组合内模型累计红球排序；'
         f'榜单内每个模型+策略最多出现两次；共统计 {stat_periods} 期，展示前 {len(arr)} 名；'
-        f'近3期正确红球为组合内两策略最近三期预测正确的红球（去重=三期并集，不去重=三期累加总数）；'
-        f'每组末尾「红X球/Y期」为该模型·策略历史累计红球命中/统计期数{pred_note}</div>'
+        f'近3期(去/不)=最近三期命中红球去重/不去重球数；'
+        f'行尾「红X/Y」为该模型·策略历史累计红球命中/统计期数{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "最佳组合（模型+策略）与下期红球预测", "≥4红球次数", "最高命中（去重）",
-         "近3期正确红球<br>(去重/不去重)"], rows
+        ["#", "组合（模型+策略）", "≥4红次数", "近3期(去/不)"], rows
     )
 
 
