@@ -469,6 +469,8 @@ def _montecarlo_model(chrono, history):
     full = _red_counts(chrono)
     red_w = [full[r] + 0.5 for r in RED_POOL]
     blue_w = [_blue_counts(chrono)[b] + 0.5 for b in BLUE_POOL]
+    # 蓝球改用理论权重（期望概率）选取，避免固定种子下抽样噪声把同一号码放大成偏置
+    expected_blue = {b: blue_w[i] for i, b in enumerate(BLUE_POOL)}
     params = [
         (20260813, (80, 130), (2, 4), True,  "标准约束"),
         (42,       (70, 140), (1, 5), False, "宽松约束"),
@@ -510,8 +512,8 @@ def _montecarlo_model(chrono, history):
             done += 1
 
         if i == 1:
-            canonical = (red_count, blue_count)
-        groups.append(_make_group(i, f"蒙特卡洛·{tag}", _pick_reds(red_count), _pick_blue(blue_count),
+            canonical = (red_count, expected_blue)
+        groups.append(_make_group(i, f"蒙特卡洛·{tag}", _pick_reds(red_count), _pick_blue(expected_blue),
                                   f"种子{seed}；10,000次加权抽样，和值[{lo},{hi}]、奇偶[{olo},{ohi}]、" +
                                   ("三区间全覆盖" if zone_req else "无区间约束") + "；按选中率取Top6"))
 
@@ -767,6 +769,51 @@ _STATS_MODELS = [
 ]
 
 
+def _diversify_blues(models, keep_model_ids=("apriori",)):
+    """单期预测内分散蓝球，避免多个模型/策略集中押同一号码。
+
+    蓝球本身接近随机，多模型同押一个号码只会同时命中或同时落空。这里对
+    除关联规则（keep_model_ids）外的模型做确定性再分配：若某组的蓝球已被
+    占用，则改用当前使用次数最少、且与原蓝球数值最接近的号码（并避让同模型
+    内已出现的完全相同组合）。关联规则保持原样不动。
+    """
+    counts = {b: 0 for b in BLUE_POOL}
+
+    # 先固定不修改的模型，并把它们的蓝球计入占用
+    for m in models:
+        if m.get("model_id") in keep_model_ids:
+            for g in m.get("predictions", []):
+                b = g.get("blue_ball")
+                if b in counts:
+                    counts[b] += 1
+
+    for m in models:
+        if m.get("model_id") in keep_model_ids:
+            continue
+        seen_pairs = set()
+        for g in m.get("predictions", []):
+            reds = g.get("red_balls", [])
+            b = g.get("blue_ball")
+            if b not in counts:
+                seen_pairs.add((tuple(reds), b))
+                continue
+            if counts[b] == 0:
+                counts[b] += 1
+                seen_pairs.add((tuple(reds), b))
+                continue
+            orig = int(b)
+            ordered = sorted(BLUE_POOL, key=lambda x: (counts[x], abs(int(x) - orig), int(x)))
+            best = next(
+                (x for x in ordered if (tuple(reds), x) not in seen_pairs),
+                b,
+            )
+            g["blue_ball"] = best
+            g["description"] = str(g.get("description", "")).replace(f"蓝{b}", f"蓝{best}", 1)
+            counts[best] += 1
+            seen_pairs.add((tuple(reds), best))
+    return models
+
+
 def generate_stats_predictions(target_period, prediction_date, history_data):
     """生成 10 个统计模型预测，返回与预测模型同结构的 model dict 列表。"""
     history = [d for d in history_data
@@ -801,6 +848,9 @@ def generate_stats_predictions(target_period, prediction_date, history_data):
         "model_name": "集成投票",
         "predictions": groups,
     })
+
+    # 蓝球去偏 + 分散（关联规则保持原样）
+    _diversify_blues(models)
     return models
 
 

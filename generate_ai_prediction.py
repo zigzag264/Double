@@ -13,7 +13,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 
 from typing import Dict, Any
 
-from stats_models import generate_stats_predictions
+from stats_models import generate_stats_predictions, _diversify_blues
 
 # ==================== 配置区 ====================
 # 文件路径
@@ -248,8 +248,13 @@ def generate_predictions() -> Dict[str, Any]:
         valid_stats = []
         failed = []
         try:
-            for sm in stats_predictions:
-                sm = post_process_prediction(sm, lottery_data.get("data", []))
+            processed = [
+                post_process_prediction(sm, lottery_data.get("data", []))
+                for sm in stats_predictions
+            ]
+            # 防复读修复可能再次改动蓝球，这里再做一次去偏/分散（关联规则保持不动）
+            _diversify_blues(processed)
+            for sm in processed:
                 if validate_prediction(sm):
                     valid_stats.append(sm)
                 else:
@@ -370,12 +375,18 @@ def _repair_group(group: Dict[str, Any], recent_draws: list) -> Dict[str, Any]:
             available.sort(key=lambda b: abs(int(b) - target))
             new_blue = available[0]
 
+    desc = group.get("description", "")
+    old_blue = group.get("blue_ball")
+    if new_blue != old_blue:
+        # 描述里含「蓝XX」，换号后同步替换，避免显示与实际蓝球不一致
+        desc = desc.replace(f"蓝{old_blue}", f"蓝{new_blue}", 1)
+
     return {
         "group_id": group["group_id"],
         "strategy": group["strategy"],
         "red_balls": new_reds,
         "blue_ball": new_blue,
-        "description": group.get("description", "")
+        "description": desc,
     }
 
 
