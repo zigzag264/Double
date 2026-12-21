@@ -13,7 +13,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 
 from typing import Dict, Any
 
-from stats_models import generate_stats_predictions, _diversify_blues
+from stats_models import generate_stats_predictions
 
 # ==================== 配置区 ====================
 # 文件路径
@@ -252,8 +252,6 @@ def generate_predictions() -> Dict[str, Any]:
                 post_process_prediction(sm, lottery_data.get("data", []))
                 for sm in stats_predictions
             ]
-            # 防复读修复可能再次改动蓝球，这里再做一次去偏/分散（关联规则保持不动）
-            _diversify_blues(processed)
             for sm in processed:
                 if validate_prediction(sm):
                     valid_stats.append(sm)
