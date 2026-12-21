@@ -23,6 +23,32 @@ HIT_HISTORY_FILE = os.path.join(BASE_DIR, "data", "predictions_history.json")
 BEIJING_TZ = timezone(timedelta(hours=8))
 DRAW_TIME = dtime(21, 15)
 
+# 双色球单注中奖规则（红球命中数，蓝球是否命中）→ 单注奖金（元）
+# 三~六等奖为固定奖；一/二等奖为浮动奖（历史数据无奖池信息），按上限/常见值估算
+PRIZE_RULES = {
+    (6, True): 5_000_000,   # 一等奖（浮动，按上限估算）
+    (6, False): 100_000,    # 二等奖（浮动，按常见值估算）
+    (5, True): 3_000,       # 三等奖
+    (5, False): 200,        # 四等奖
+    (4, True): 200,         # 四等奖
+    (4, False): 10,         # 五等奖
+    (3, True): 10,          # 五等奖
+    (2, True): 5,           # 六等奖
+    (1, True): 5,           # 六等奖
+    (0, True): 5,           # 六等奖
+}
+PRIZE_NOTE = "总中奖金额按双色球中奖规则估算：一/二等奖为浮动奖，按 500 万 / 10 万估算；三~六等奖 3000 / 200 / 10 / 5 元"
+
+
+def _prize_for_hit(red_hits, blue_hit):
+    """按双色球中奖规则计算单注（一组预测）奖金（元）。"""
+    return PRIZE_RULES.get((int(red_hits or 0), bool(blue_hit)), 0)
+
+
+def _format_prize(amount):
+    """累计奖金展示格式，如 ¥1,230。"""
+    return f"¥{int(amount):,}"
+
 
 def _beijing_now():
     return datetime.now(BEIJING_TZ)
@@ -239,15 +265,18 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
                 f'<td style="padding:4px 6px;white-space:nowrap">{blue}</td>'
                 f'<td style="padding:4px 6px;white-space:nowrap;text-align:center;'
                 f'font-size:11px;color:#64748b">{stat_txt}</td>'
+                f'<td style="padding:4px 6px;white-space:nowrap;text-align:center;'
+                f'font-size:11px;font-weight:600;color:#b45309">{_format_prize(st["prize"]) if st else "—"}</td>'
             )
             rows.append(f'<tr style="background:{bg}">{cells}</tr>')
 
     table = _render_table(
-        ["模型（累计红球）", "策略", "红球预测", "蓝球", "红球/期数"], rows, first_align="left"
+        ["模型（累计红球）", "策略", "红球预测", "蓝球", "红球/期数", "总中奖金额"], rows, first_align="left"
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(models)} · 每组策略: {MODEL_RECOMMEND_PER_MODEL} · 共 {total_groups} 组 · 按模型历史累计红球降序
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(models)} · 每组策略: {MODEL_RECOMMEND_PER_MODEL} · 共 {total_groups} 组 · 按模型历史累计红球降序<br>
+      <span style="font-size:12px">{PRIZE_NOTE}</span>
     </div>
     {table}'''
 
@@ -381,7 +410,7 @@ def _collect_strategy_stats(hist, top_by_model=None):
 
     返回 (stats_by_key, latest_record)。每个条目的字段：
       model_id / model / strategy / total / redTotal / blueTotal / best /
-      current / redHits / blueHit / games / accuracy
+      current / redHits / blueHit / games / accuracy / prize（累计中奖金额）
     其中 games 按期号去重，accuracy = 累计命中球数 / (期数 × 7)。
     传入 top_by_model 时只统计各模型历史准确率前 3 的策略。
     """
@@ -413,12 +442,15 @@ def _collect_strategy_stats(hist, top_by_model=None):
                         "strategy": strategy,
                         "total": 0, "redTotal": 0, "blueTotal": 0, "best": 0,
                         "current": 0, "redHits": "—", "blueHit": False,
-                        "games": 0, "periods": set(),
+                        "games": 0, "periods": set(), "prize": 0,
                     }
                 t = hr.get("total_hits", 0)
                 e["total"] += t
                 e["redTotal"] += hr.get("red_hit_count", 0)
                 e["blueTotal"] += 1 if hr.get("blue_hit") else 0
+                e["prize"] += _prize_for_hit(
+                    hr.get("red_hit_count", 0), hr.get("blue_hit", False)
+                )
                 if t > e["best"]:
                     e["best"] = t
                 if period:
@@ -484,11 +516,13 @@ def _build_ranking_parts(hist, limit=10, top_by_model=None):
             f'<td style="padding:4px 6px;text-align:center;color:#475569;font-size:12px;white-space:nowrap">{r["redTotal"]}球</td>'
             f'<td style="padding:4px 6px;text-align:center;color:#3b82f6;font-weight:600;font-size:12px;white-space:nowrap">{r["blueTotal"]}球</td>'
             f'<td style="padding:4px 6px;text-align:center;color:#475569;font-size:12px;white-space:nowrap">{r["games"]}期</td>'
+            f'<td style="padding:4px 6px;text-align:center;color:#b45309;font-weight:600;font-size:12px;white-space:nowrap">{_format_prize(r["prize"])}</td>'
         )
         rows2.append(_row(i, cells))
     table2 = _render_table(
-        ["#", "模型", "策略", "准确率", "历史最多", "累计红球", "累计蓝球", "期数"], rows2
+        ["#", "模型", "策略", "准确率", "历史最多", "累计红球", "累计蓝球", "期数", "总中奖金额"], rows2
     )
+    table2 += f'<div style="font-size:12px;color:#64748b;margin-top:6px">{PRIZE_NOTE}</div>'
 
     return table1, table2
 
