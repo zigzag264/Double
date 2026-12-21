@@ -796,16 +796,13 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         rows.append(_row(i, cells))
 
     pred_note = (
-        f'；红字为第 {html.escape(target_period)} 期（未开奖）预测红球号码，蓝字为预测蓝球号码'
-        if pred_valid else "；当前预测目标期已开奖，暂无下期预测号码"
+        f' · 红字第{html.escape(target_period)}期预测红球 · 蓝字预测蓝球'
+        if pred_valid else " · 下期预测已过期"
     )
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'总球数去重≥{min_red_hits}=每期红球并集 + 蓝球命中（去重）后 ≥{min_red_hits} 球的总次数；'
-        f'按总球数≥{min_red_hits} 次数、单期最多总球数、组合内模型累计总球数排序；'
-        f'榜单内每个模型+策略最多出现两次；共统计 {stat_periods} 期，展示前 {len(arr)} 名；'
-        f'近六期预测总数去重=最近六期每期命中球数（期内去重）累加，不跨期去重；'
-        f'行尾「总X/Y」为该模型·策略历史累计总球数命中/统计期数{pred_note}</div>'
+        f'共统计 {stat_periods} 期 · 展示前 {len(arr)} 名 · '
+        f'行尾「总X/Y」=历史累计总球数命中/期数{pred_note}</div>'
     )
     return note + _render_table(
         ["#", "组合（模型+策略）", "总球数<br>去重≥4", "近六期<br>预测总数去重"], rows
