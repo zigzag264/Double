@@ -708,22 +708,28 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             for p in model.get("predictions", []):
                 pred_map[(model_id, p.get("strategy", ""))] = p
 
+    # 预测号码排版：红球（红字） + 蓝球（蓝字），蓝球可多个（合并去重行）
+    def _numbers_html(red_balls, blue_balls):
+        reds = " ".join(html.escape(str(x)) for x in red_balls)
+        out = (
+            f'<span style="font-family:Consolas,Menlo,monospace;color:#dc2626;'
+            f'letter-spacing:.2px">{reds}</span>'
+        )
+        blues = " ".join(html.escape(str(x)) for x in blue_balls)
+        if blues:
+            out += (
+                f'<span style="color:#cbd5e1;margin:0 2px">+</span>'
+                f'<span style="font-family:Consolas,Menlo,monospace;color:#2563eb;'
+                f'letter-spacing:.2px">{blues}</span>'
+            )
+        return out
+
     # A/B 两行用同一嵌套表格 + 固定列宽排版，保证预测号码上下/跨行对齐（字号不变）
     def _combo_row(label, color, name, strategy, key):
         p = pred_map.get(key)
         if p and p.get("red_balls"):
-            reds = " ".join(html.escape(str(x)) for x in p["red_balls"])
-            reds_html = (
-                f'<span style="font-family:Consolas,Menlo,monospace;color:#dc2626;'
-                f'letter-spacing:.2px">{reds}</span>'
-            )
             blue = p.get("blue_ball")
-            if blue:
-                reds_html += (
-                    f'<span style="color:#cbd5e1;margin:0 2px">+</span>'
-                    f'<span style="font-family:Consolas,Menlo,monospace;color:#2563eb;'
-                    f'letter-spacing:.2px">{html.escape(str(blue))}</span>'
-                )
+            reds_html = _numbers_html(p["red_balls"], [blue] if blue else [])
         else:
             msg = "下期无预测" if pred_valid else "预测已过期"
             reds_html = f'<span style="font-size:10px;color:#94a3b8">{msg}</span>'
@@ -739,6 +745,32 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             f'<td style="width:148px;padding-right:6px;vertical-align:middle;white-space:nowrap">{reds_html}</td>'
             f'<td style="vertical-align:middle;white-space:nowrap">{stat_html}</td>'
             f'</tr>'
+        )
+
+    def _merged_row(k1, k2):
+        """组合内两策略下期预测号码合并去重行：预测总数 + 总球数去重。
+
+        预测总数 = 两策略预测球数之和；总球数去重 = 红球并集 + 蓝球去重后球数。
+        """
+        preds = [
+            p for p in (pred_map.get(k1), pred_map.get(k2))
+            if p and p.get("red_balls")
+        ]
+        if not preds:
+            return ""
+        total_cnt = sum(
+            len(p.get("red_balls", [])) + (1 if p.get("blue_ball") else 0)
+            for p in preds
+        )
+        red_union = sorted({str(x) for p in preds for x in p.get("red_balls", [])})
+        blue_union = sorted({str(p["blue_ball"]) for p in preds if p.get("blue_ball")})
+        dedup_cnt = len(red_union) + len(blue_union)
+        return (
+            f'<tr><td colspan="4" style="padding:3px 0 0;border-top:1px dashed #e2e8f0">'
+            f'<div style="font-size:10px;color:#64748b;line-height:1.6;white-space:nowrap">'
+            f'预测总数 {total_cnt} 球 · 总球数去重 {dedup_cnt} 球<br>'
+            f'{_numbers_html(red_union, blue_union)}'
+            f'</div></td></tr>'
         )
 
     # 最近六期命中索引：每期 {(model_id, strategy): ([命中红球...], 命中的蓝球号或 None)}
@@ -779,6 +811,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             'font-size:11px;line-height:1.7">'
             + _combo_row("A", "#2563eb", n1, s1, k1)
             + _combo_row("B", "#3b82f6", n2, s2, k2)
+            + _merged_row(k1, k2)
             + '</table>'
         )
         recent_total = _recent_dedup_total(k1, k2)
@@ -791,7 +824,9 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         rows.append(_row(i, cells))
 
     pred_note = (
-        f'；红字为第 {html.escape(target_period)} 期（未开奖）预测红球号码，蓝字为预测蓝球号码'
+        f'；红字为第 {html.escape(target_period)} 期（未开奖）预测红球号码，蓝字为预测蓝球号码；'
+        f'虚线下方为组合内两策略预测号码合并：预测总数=两策略预测球数之和，'
+        f'总球数去重=红球并集+蓝球去重后的球数'
         if pred_valid else "；当前预测目标期已开奖，暂无下期预测号码"
     )
     note = (
@@ -805,62 +840,6 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
     return note + _render_table(
         ["#", "组合（模型+策略）", "总球数<br>去重≥4", "近六期<br>预测总数去重"], rows
     )
-
-
-def _build_grouped_stats_html(hist, limit=10, top_by_model=None):
-    """模型分组统计 HTML — 按模型聚合历史命中（仅统计各模型前 3 策略，期数按期去重）。
-
-    limit 默认 10（邮件只展示前 10 名）；传 None 或 0 显示全部模型。"""
-    records = hist.get("predictions_history", []) if hist else []
-    if not records:
-        return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
-
-    stats = {}
-    for rec in records:
-        period = (rec.get("actual_result") or {}).get("period")
-        for m in rec.get("models", []):
-            model_id = m.get("model_id") or m.get("model_name", "")
-            allowed = (top_by_model or {}).get(model_id)
-            for pred in (m.get("predictions") or []):
-                hr = pred.get("hit_result")
-                if not hr:
-                    continue
-                if allowed is not None and pred.get("strategy", "—") not in allowed:
-                    continue
-                name = m.get("model_name", "—")
-                e = stats.get(name)
-                if e is None:
-                    e = stats[name] = {"name": name, "maxHits": 0, "redTotal": 0,
-                                       "blueTotal": 0, "total": 0, "periods": set()}
-                t = hr.get("total_hits", 0)
-                e["redTotal"] += hr.get("red_hit_count", 0)
-                e["blueTotal"] += 1 if hr.get("blue_hit") else 0
-                e["total"] += t
-                if t > e["maxHits"]:
-                    e["maxHits"] = t
-                if period:
-                    e["periods"].add(period)
-    for e in stats.values():
-        e["games"] = len(e["periods"])
-
-    arr = sorted(stats.values(), key=lambda x: (x["total"], x["blueTotal"]), reverse=True)
-    if limit:
-        arr = arr[:limit]
-
-    rows = []
-    for i, r in enumerate(arr):
-        name = html.escape(str(r["name"]))
-        cells = (
-            f'<td style="padding:6px 8px;font-weight:600;color:#1e293b;font-size:12px">{name}</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#475569;font-size:12px">{r["maxHits"]}球</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#475569;font-size:12px">{r["redTotal"]}球</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#3b82f6;font-weight:600;font-size:12px">{r["blueTotal"]}球</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#475569;font-size:12px">{r["total"]}球</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#475569;font-size:12px">{r["games"]}期</td>'
-        )
-        rows.append(_row(i, cells))
-
-    return _render_table(["#", "模型", "历史最大单期", "总红数", "总蓝球", "总球数", "期数"], rows)
 
 
 def build_html_digest(data, warnings, generated_at, commit_info=None):
@@ -943,12 +922,6 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         data_stale=data_stale,
     )
 
-    # 模型分组统计（全部历史）— 只展示前 10 名
-    grouped_html = (
-        f'{_SECTION.format("📦 模型分组统计 Top 10（全部历史）")}'
-        f'{_build_grouped_stats_html(hist, limit=10, top_by_model=top_by_model)}'
-    )
-
     # Footer
     footer_text = (
         '本邮件由 GitHub Actions 自动推送'
@@ -958,7 +931,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
 
     # 邮件板块顺序：
     # 最新一期 → 单球命中 → 本期命中 Top 10 → 历史排行 Top 10
-    # → 模型分组统计 Top 10 → 最佳组合 Top 10 → 模型推荐
+    # → 最佳组合 Top 10 → 模型推荐
     html = f'''
     <div style="max-width:600px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#ffffff;padding:0;color:#1e293b">
       <div style="border-top:4px solid #3b82f6;padding:24px;text-align:center">
@@ -977,7 +950,6 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {latest_rank_html}
         {_SECTION.format("📊 历史排行 Top 10（按准确率）")}
         {history_rank_html}
-        {grouped_html}
         {_SECTION.format("🏅 最佳组合 Top 10（总球数去重 ≥4 · 近六期预测总数去重 · 含下期预测号码）")}
         {best_combo_html}
         {_SECTION.format("🔮 模型推荐（前 2 策略 · 20 组）")}
