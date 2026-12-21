@@ -708,7 +708,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             for p in model.get("predictions", []):
                 pred_map[(model_id, p.get("strategy", ""))] = p
 
-    # 预测号码排版：红球（红字） + 蓝球（蓝字），蓝球可多个（合并去重行）
+    # 预测号码排版：红球（红字） + 蓝球（蓝字）
     def _numbers_html(red_balls, blue_balls):
         reds = " ".join(html.escape(str(x)) for x in red_balls)
         out = (
@@ -732,7 +732,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             reds_html = _numbers_html(p["red_balls"], [blue] if blue else [])
         else:
             msg = "下期无预测" if pred_valid else "预测已过期"
-            reds_html = f'<span style="font-size:10px;color:#94a3b8">{msg}</span>'
+            reds_html = f'<span style="font-size:10px;color:#94a3b8">{msg}</span> '
         st = entry_stats.get(f"{key[0]}|{key[1]}")
         stat_html = (
             f'<span style="color:#64748b">总{st["total"]}/{st["games"]}</span>'
@@ -741,36 +741,9 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         return (
             f'<tr>'
             f'<td style="width:14px;vertical-align:middle;color:{color};font-weight:700;white-space:nowrap">{label}</td>'
-            f'<td style="width:106px;padding-right:6px;vertical-align:middle;color:#1e293b;white-space:nowrap">{html.escape(str(name))}·{html.escape(str(strategy))}</td>'
-            f'<td style="width:148px;padding-right:6px;vertical-align:middle;white-space:nowrap">{reds_html}</td>'
-            f'<td style="vertical-align:middle;white-space:nowrap">{stat_html}</td>'
+            f'<td style="width:106px;vertical-align:middle;color:#1e293b;white-space:nowrap">{html.escape(str(name))}·{html.escape(str(strategy))}</td>'
+            f'<td colspan="2" style="vertical-align:middle;white-space:nowrap">{reds_html}{stat_html}</td>'
             f'</tr>'
-        )
-
-    def _merged_row(k1, k2):
-        """组合内两策略下期预测号码合并去重行：预测总数 + 总球数去重。
-
-        预测总数 = 两策略预测球数之和；总球数去重 = 红球并集 + 蓝球去重后球数。
-        """
-        preds = [
-            p for p in (pred_map.get(k1), pred_map.get(k2))
-            if p and p.get("red_balls")
-        ]
-        if not preds:
-            return ""
-        total_cnt = sum(
-            len(p.get("red_balls", [])) + (1 if p.get("blue_ball") else 0)
-            for p in preds
-        )
-        red_union = sorted({str(x) for p in preds for x in p.get("red_balls", [])})
-        blue_union = sorted({str(p["blue_ball"]) for p in preds if p.get("blue_ball")})
-        dedup_cnt = len(red_union) + len(blue_union)
-        return (
-            f'<tr><td colspan="4" style="padding:3px 0 0;border-top:1px dashed #e2e8f0">'
-            f'<div style="font-size:10px;color:#64748b;line-height:1.6;white-space:nowrap">'
-            f'预测总数 {total_cnt} 球 · 总球数去重 {dedup_cnt} 球<br>'
-            f'{_numbers_html(red_union, blue_union)}'
-            f'</div></td></tr>'
         )
 
     # 最近六期命中索引：每期 {(model_id, strategy): ([命中红球...], 命中的蓝球号或 None)}
@@ -811,7 +784,6 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             'font-size:11px;line-height:1.7">'
             + _combo_row("A", "#2563eb", n1, s1, k1)
             + _combo_row("B", "#3b82f6", n2, s2, k2)
-            + _merged_row(k1, k2)
             + '</table>'
         )
         recent_total = _recent_dedup_total(k1, k2)
@@ -824,9 +796,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         rows.append(_row(i, cells))
 
     pred_note = (
-        f'；红字为第 {html.escape(target_period)} 期（未开奖）预测红球号码，蓝字为预测蓝球号码；'
-        f'虚线下方为组合内两策略预测号码合并：预测总数=两策略预测球数之和，'
-        f'总球数去重=红球并集+蓝球去重后的球数'
+        f'；红字为第 {html.escape(target_period)} 期（未开奖）预测红球号码，蓝字为预测蓝球号码'
         if pred_valid else "；当前预测目标期已开奖，暂无下期预测号码"
     )
     note = (
