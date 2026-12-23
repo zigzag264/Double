@@ -194,8 +194,7 @@ def _tint(model_id):
 
 def _build_predictions_html(pred, latest_period="", next_period="", top_by_model=None,
                             data_stale=False, hist=None):
-    """模型推荐 HTML（含过期检测；每个模型先按历史准确率取前 3 种策略，
-    再只保留其中历史累计红球最多的前 2 种策略，删除累计红球最少的策略）。
+    """模型推荐 HTML（含过期检测；每个模型按历史准确率取前 3 种策略）。
 
     整体以单个表格展示全部「模型+策略」预测；模型按其历史累计红球命中
     （展示策略的 redTotal 之和）从高到低排列。
@@ -309,8 +308,8 @@ def _row(rank, cells):
 
 
 TOP_STRATEGIES_PER_MODEL = 3
-# 模型推荐板块每个模型仅保留累计红球最多的前 2 种策略（删除累计红球最少的策略）
-MODEL_RECOMMEND_PER_MODEL = 2
+# 模型推荐板块每个模型展示前 3 种策略
+MODEL_RECOMMEND_PER_MODEL = 3
 
 
 def _keep_top_red_strategies(predictions, model_id, stats, limit):
@@ -643,9 +642,9 @@ def _short_strategy_name(strategy):
 def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_model=None,
                                   limit=10, min_red_hits=4, data_stale=False):
     """最佳组合 — 两两组合不同的「模型+策略」，按每期去重后的「总球数（红球并集 + 蓝球命中）」
-    统计 ≥4 球的总次数；同时展示该组合对下期未开奖期号的预测号码（红球+蓝球）、
-    最近六期每期去重后累加的命中球数，以及每组「模型+策略」历史累计总球数命中/统计期数。
-    按总球数≥4 次数、单期最多总球数、组合内模型累计总球数排序；榜单内每个「模型+策略」最多出现两次。"""
+    统计 ≥4 球总次数、总球数=6 次数、总球数=5 次数；同时展示该组合对下期未开奖期号的
+    预测号码（红球+蓝球），以及每组「模型+策略」历史累计总球数命中/统计期数。
+    按总球数=6 次数从高到低排序；榜单内每个「模型+策略」最多出现两次。"""
     records = hist.get("predictions_history", []) if hist else []
     if not records:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
@@ -702,7 +701,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
                             model_total += st["total"]
                     e = pair_stats[pair_key] = {
                         "names": names, "keys": keys, "modelTotal": model_total,
-                        "total4": 0, "periods": 0, "max": 0,
+                        "total4": 0, "total5": 0, "total6": 0, "periods": 0, "max": 0,
                     }
                 red_total = len(h1 | h2)  # 组合内红球去重
                 total_balls = red_total + (1 if (b1 or b2) else 0)  # 去重总球数（含蓝球）
@@ -711,12 +710,16 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
                     e["max"] = total_balls
                 if total_balls >= min_red_hits:
                     e["total4"] += 1
+                if total_balls == 6:
+                    e["total6"] += 1
+                elif total_balls == 5:
+                    e["total5"] += 1
 
     arr = [e for e in pair_stats.values() if e["total4"] > 0]
     if not arr:
         return f'<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无单期去重总球数 ≥{min_red_hits} 的组合)</p>'
 
-    arr.sort(key=lambda x: (-x["total4"], -x["max"], -x["modelTotal"], x["names"]))
+    arr.sort(key=lambda x: (-x["total6"], -x["total5"], -x["total4"], -x["max"], -x["modelTotal"], x["names"]))
 
     # 去重：每个「模型+策略」最多出现两次，按排序贪心选取组合
     selected, used = [], {}
@@ -786,35 +789,6 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             f'</tr>'
         )
 
-    # 最近六期命中索引：每期 {(model_id, strategy): ([命中红球...], 命中的蓝球号或 None)}
-    recent_maps = []
-    for rec in records[:6]:
-        mp = {}
-        for m in rec.get("models", []):
-            mid = m.get("model_id") or m.get("model_name", "")
-            for p in m.get("predictions", []):
-                hr = p.get("hit_result") or {}
-                blue = str(p.get("blue_ball", "")).zfill(2) if hr.get("blue_hit") else None
-                mp[(mid, p.get("strategy", "—"))] = (
-                    [str(b).zfill(2) for b in hr.get("red_hits", [])],
-                    blue,
-                )
-        recent_maps.append(mp)
-    recent_window = len(recent_maps)
-
-    def _recent_dedup_total(k1, k2):
-        """组合内两个策略最近六期每期去重后累加的命中球数。
-
-        每期内红球按组合去重、蓝球命中计 1 球，再跨期累加（不跨期去重）。
-        """
-        total = 0
-        for mp in recent_maps:
-            reds1, blue1 = mp.get(k1, ([], None))
-            reds2, blue2 = mp.get(k2, ([], None))
-            reds = set(reds1) | set(reds2)
-            total += len(reds) + (1 if (blue1 or blue2) else 0)
-        return total
-
     rows = []
     for i, e in enumerate(arr):
         n1, s1, n2, s2 = e["names"]
@@ -826,22 +800,21 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
             + _combo_row("B", "#3b82f6", n2, s2, k2)
             + '</table>'
         )
-        recent_total = _recent_dedup_total(k1, k2)
-        recent_total_txt = f'{recent_total} 球' if recent_window else "—"
         cells = (
             f'<td style="padding:6px 8px">{combo}</td>'
             f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#dc2626;font-size:12px;white-space:nowrap">{e["total4"]} 次</td>'
-            f'<td style="padding:6px 8px;text-align:center;color:#0f766e;font-size:12px;white-space:nowrap">{recent_total_txt}</td>'
+            f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#b45309;font-size:12px;white-space:nowrap">{e["total6"]} 次</td>'
+            f'<td style="padding:6px 8px;text-align:center;font-weight:600;color:#0f766e;font-size:12px;white-space:nowrap">{e["total5"]} 次</td>'
         )
         rows.append(_row(i, cells))
 
     pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'共 {stat_periods} 期 · 展示前 {len(arr)} 名 · 总X/Y=累计命中/期数{pred_note}</div>'
+        f'共 {stat_periods} 期 · 展示前 {len(arr)} 名 · 按总球数=6次数降序 · 总X/Y=累计命中/期数{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "组合（模型+策略）", "总球数<br>去重≥4", "近六期<br>预测总数去重"], rows
+        ["#", "组合（模型+策略）", "总球数<br>去重≥4", "总球数=6<br>次数", "总球数=5<br>次数"], rows
     )
 
 
