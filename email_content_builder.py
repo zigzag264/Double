@@ -37,7 +37,7 @@ PRIZE_RULES = {
     (1, True): 5,           # 六等奖
     (0, True): 5,           # 六等奖
 }
-PRIZE_NOTE = "总中奖金额按双色球中奖规则估算：一/二等奖为浮动奖，按 500 万 / 10 万估算；三~六等奖 3000 / 200 / 10 / 5 元"
+PRIZE_NOTE = "奖金按双色球规则估算（一/二等奖 500 万/10 万）"
 
 
 def _prize_for_hit(red_hits, blue_hit):
@@ -235,8 +235,6 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
         model_rows.append((total, order, m, predictions))
     model_rows.sort(key=lambda x: (-x[0], x[1]))
 
-    total_groups = sum(len(x[3]) for x in model_rows)
-
     rows = []
     for total, _, m, predictions in model_rows:
         model_id = m.get("model_id") or m.get("model_name", "")
@@ -275,8 +273,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型数: {len(models)} · 每组策略: {MODEL_RECOMMEND_PER_MODEL} · 共 {total_groups} 组 · 按模型历史累计红球降序<br>
-      <span style="font-size:12px">{PRIZE_NOTE}</span>
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 按累计红球降序 · {PRIZE_NOTE}
     </div>
     {table}'''
 
@@ -589,7 +586,7 @@ def _build_single_ball_hits_html(hist, latest, top_by_model=None):
 
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'第{latest.get("period","")}期 · 按每个模型保留的前 3 种策略统计；未命中留空</div>'
+        f'第{latest.get("period","")}期 · 未命中留空</div>'
     )
     return note + _render_table(["开奖球", "命中模型"], rows)
 
@@ -838,14 +835,10 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         )
         rows.append(_row(i, cells))
 
-    pred_note = (
-        f' · 红字第{html.escape(target_period)}期预测红球 · 蓝字预测蓝球'
-        if pred_valid else " · 下期预测已过期"
-    )
+    pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'共统计 {stat_periods} 期 · 展示前 {len(arr)} 名 · '
-        f'行尾「总X/Y」=历史累计总球数命中/期数{pred_note}</div>'
+        f'共 {stat_periods} 期 · 展示前 {len(arr)} 名 · 总X/Y=累计命中/期数{pred_note}</div>'
     )
     return note + _render_table(
         ["#", "组合（模型+策略）", "总球数<br>去重≥4", "近六期<br>预测总数去重"], rows
@@ -916,14 +909,10 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
         )
         rows.append(_row(i, cells))
 
-    pred_note = (
-        f' · 红字第{html.escape(target_period)}期预测红球 · 蓝字预测蓝球'
-        if pred_valid else " · 下期预测已过期"
-    )
+    pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'按每个模型保留的前 3 种策略统计历史总中奖金额 · 命中球数为红球+蓝球总命中数'
-        f'（=5 / =4 的期数）{pred_note}<br>{PRIZE_NOTE}</div>'
+        f'前 3 策略 · 命中球数=红+蓝 · {PRIZE_NOTE}{pred_note}</div>'
     )
     return note + _render_table(
         ["#", "模型·策略", "总中奖金额", "命中5球", "命中4球", "下期预测号码"], rows
@@ -1024,8 +1013,8 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
     )
 
     # 邮件板块顺序：
-    # 最新一期 → 单球命中 → 本期命中 Top 10 → 历史排行 Top 10
-    # → 最佳组合 Top 10 → 模型推荐
+    # 最新一期 → 单球命中 → 本期命中 Top 5 → 最奖组合 Top 5
+    # → 最佳组合 Top 5 → 历史排行 Top 10 → 模型推荐
     html = f'''
     <div style="max-width:600px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#ffffff;padding:0;color:#1e293b">
       <div style="border-top:4px solid #3b82f6;padding:24px;text-align:center">
@@ -1042,13 +1031,13 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {single_ball_html}
         {_SECTION.format("🎯 本期命中 Top 5")}
         {latest_rank_html}
-        {_SECTION.format("📊 历史排行 Top 10（按准确率）")}
-        {history_rank_html}
-        {_SECTION.format("🏅 最佳组合 Top 5（总球数去重 ≥4 · 近六期预测总数去重 · 含下期预测号码）")}
-        {best_combo_html}
-        {_SECTION.format("💰 最奖组合 Top 5（按总中奖金额 · 命中5球/4球次数 · 含下期预测号码）")}
+        {_SECTION.format("💰 最奖组合 Top 5")}
         {top_prize_html}
-        {_SECTION.format("🔮 模型推荐（前 2 策略 · 20 组）")}
+        {_SECTION.format("🏅 最佳组合 Top 5")}
+        {best_combo_html}
+        {_SECTION.format("📊 历史排行 Top 10")}
+        {history_rank_html}
+        {_SECTION.format("🔮 模型推荐")}
         {_build_predictions_html(pred, latest_period, next_period, top_by_model=top_by_model, data_stale=data_stale, hist=hist)}
       </div>
       <div style="background:#f8fafc;padding:16px 24px;text-align:center;border-top:1px solid #e2e8f0;border-radius:0 0 12px 12px">
