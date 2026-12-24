@@ -29,6 +29,7 @@ import json
 import math
 import os
 import random
+import re
 import statistics
 import zlib
 
@@ -339,6 +340,77 @@ def _regroup(group, reds, blue):
         "blue_ball": blue,
         "description": _describe(reds, blue, extra),
     }
+
+
+def _diversify_groups(groups, red_score, blue_score, rng):
+    """互补分组：同一模型内 4 组尽量不重复号码。
+
+    后一组与前一组重叠的红球，替换为未使用号码中按模型评分加权随机选出的
+    同区间号码（同区间无候选时退化为全池）；蓝球重复时替换为未使用的加权随机蓝球。
+    使 4 组红球尽量覆盖 24 个不同号码、蓝球互不相同，提高「至少一组命中 5 球以上」概率。
+    """
+    red_w = (_random_weights(red_score, RED_SAMPLE_FLOOR) if red_score
+             else {r: 1.0 for r in RED_POOL})
+    blue_w = (_random_weights(blue_score, BLUE_SAMPLE_FLOOR) if blue_score
+              else {b: 1.0 for b in BLUE_POOL})
+    used_reds, used_blues = set(), set()
+    out = []
+    for g in groups:
+        reds = list(g.get("red_balls", []))
+        blue = g.get("blue_ball", "")
+        orig_sum = sum(int(r) for r in reds)
+        kept = [r for r in reds if r not in used_reds]
+        overlaps = [r for r in reds if r in used_reds]
+        for old in overlaps:
+            current = set(kept)
+            pool = [r for r in RED_POOL if r not in used_reds and r not in current]
+            if not pool:
+                break
+            same_zone = [r for r in pool if _zones(int(r)) == _zones(int(old))]
+            if same_zone:
+                near = [r for r in same_zone if abs(int(r) - int(old)) <= 4]
+                cand = near or same_zone
+            else:
+                cand = pool
+            # 优先保持原组合和值稳定（兼顾和值约束策略）
+            cur_sum = sum(int(x) for x in kept)
+            min_drift = min(abs(cur_sum + int(r) - orig_sum) for r in cand)
+            cand = [r for r in cand
+                    if abs(cur_sum + int(r) - orig_sum) <= min_drift + 2]
+            weights = {r: red_w.get(r, 0.0) + 1e-6 for r in cand}
+            pick = _weighted_sample(weights, 1, rng)
+            if pick:
+                kept.append(pick[0])
+        reds = _sort_reds(kept)
+        # 若策略描述带和值约束，替换后仍保证和值落在区间内
+        m_range = re.search(r"和值\[(\d+),(\d+)\]", g.get("description", ""))
+        if m_range:
+            lo, hi = int(m_range.group(1)), int(m_range.group(2))
+            if not (lo <= sum(int(x) for x in reds) <= hi):
+                for idx in range(len(reds)):
+                    others = [x for j, x in enumerate(reds) if j != idx]
+                    taken = set(others) | used_reds
+                    base_sum = sum(int(x) for x in others)
+                    valid = [r for r in RED_POOL
+                             if r not in taken and lo <= base_sum + int(r) <= hi]
+                    if valid:
+                        weights = {r: red_w.get(r, 0.0) + 1e-6 for r in valid}
+                        pick = _weighted_sample(weights, 1, rng)
+                        if pick:
+                            reds = _sort_reds(others + pick)
+                            break
+        if not blue or blue in used_blues:
+            pool = [b for b in BLUE_POOL if b not in used_blues]
+            if pool:
+                weights = {b: blue_w.get(b, 0.0) + 1e-6 for b in pool}
+                pick = _weighted_sample(weights, 1, rng)
+                if pick:
+                    blue = pick[0]
+        used_reds.update(reds)
+        if blue:
+            used_blues.add(blue)
+        out.append(_regroup(g, reds, blue))
+    return out
 
 
 def _dedup_groups(groups, red_score, blue_score):
@@ -929,6 +1001,10 @@ def generate_stats_predictions(target_period, prediction_date, history_data):
         rngs = (_make_rngs(target_period, meta["id"])
                 if meta["id"] in RANDOMIZED_MODEL_IDS else None)
         groups, red_score, blue_score = fn(chrono, history, rngs=rngs)
+        if rngs is not None:
+            div_rng = random.Random(zlib.crc32(
+                f"{target_period}|{meta['id']}|diversify".encode("utf-8")))
+            groups = _diversify_groups(groups, red_score, blue_score, div_rng)
         groups = _dedup_groups(groups, red_score, blue_score)
         models.append({
             "prediction_date": prediction_date,
