@@ -255,7 +255,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
             reds = "".join(_ball(b, "red", size=18) for b in g.get("red_balls", []))
             blue = _ball(g.get("blue_ball", ""), "blue", size=18)
             st = stats.get(f"{model_id}|{g.get('strategy', '—')}")
-            stat_txt = f'{st["redTotal"]}/{st["games"]}' if st else "—"
+            stat_txt = f'{st["redTotal"]}/{st["blueTotal"]}/{st["best"]}' if st else "—"
             cells = ""
             if j == 0:
                 cells += (
@@ -278,7 +278,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
             rows.append(f'<tr style="background:{bg}">{cells}</tr>')
 
     table = _render_table(
-        ["模型（累计红球）", "策略", "红球预测", "蓝球", "红球/期数", "总中奖金额"], rows, first_align="left"
+        ["模型（累计红球）", "策略", "红球预测", "蓝球", "红球/蓝球/最多", "总中奖金额"], rows, first_align="left"
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
@@ -417,7 +417,7 @@ def _collect_strategy_stats(hist, top_by_model=None):
     返回 (stats_by_key, latest_record)。每个条目的字段：
       model_id / model / strategy / total / redTotal / blueTotal / best /
       current / redHits / blueHit / games / accuracy / prize（累计中奖金额）/
-      hit5（总命中球数=5 的期数）/ hit4plus（总命中球数≥4 的期数）
+      hit5plus（总命中球数≥5 的期数）/ hit4plus（总命中球数≥4 的期数）
     其中 games 按期号去重，accuracy = 累计命中球数 / (期数 × 7)。
     传入 top_by_model 时只统计各模型历史准确率前 3 的策略。
     """
@@ -450,7 +450,7 @@ def _collect_strategy_stats(hist, top_by_model=None):
                         "total": 0, "redTotal": 0, "blueTotal": 0, "best": 0,
                         "current": 0, "redHits": "—", "blueHit": False,
                         "games": 0, "periods": set(), "prize": 0,
-                        "hit5": 0, "hit4plus": 0,
+                        "hit5plus": 0, "hit4plus": 0,
                     }
                 t = hr.get("total_hits", 0)
                 e["total"] += t
@@ -459,8 +459,8 @@ def _collect_strategy_stats(hist, top_by_model=None):
                 e["prize"] += _prize_for_hit(
                     hr.get("red_hit_count", 0), hr.get("blue_hit", False)
                 )
-                if t == 5:
-                    e["hit5"] += 1
+                if t >= 5:
+                    e["hit5plus"] += 1
                 if t >= 4:
                     e["hit4plus"] += 1
                 if t > e["best"]:
@@ -537,64 +537,6 @@ def _build_ranking_parts(hist, limit=10, top_by_model=None, latest_limit=5):
     table2 += f'<div style="font-size:12px;color:#64748b;margin-top:6px">{PRIZE_NOTE}</div>'
 
     return table1, table2
-
-
-def _build_single_ball_hits_html(hist, latest, top_by_model=None):
-    """单球命中 — 最新一期 7 个开奖球分别被哪些模型命中；0 命中留空。"""
-    records = hist.get("predictions_history", []) if hist else []
-    if not records or not latest:
-        return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中数据)</p>'
-
-    record = records[0]
-    if latest.get("period") and record.get("target_period") and \
-            latest["period"] != record["target_period"]:
-        return '<p style="color:#94a3b8;font-size:13px;padding:12px">(最新一期暂无命中数据)</p>'
-
-    red_balls = latest.get("red_balls", [])
-    blue_ball = latest.get("blue_ball", "")
-    red_models = {ball: [] for ball in red_balls}
-    seen_red = {ball: set() for ball in red_balls}
-    blue_models = []
-    seen_blue = set()
-
-    # 只统计各模型保留的前 3 种策略；同一模型命中多个球只记一次
-    for m in record.get("models", []):
-        model_id = m.get("model_id") or m.get("model_name", "")
-        allowed = (top_by_model or {}).get(model_id)
-        model_name = m.get("model_name", "—")
-        for pred in m.get("predictions", []):
-            if allowed is not None and pred.get("strategy", "—") not in allowed:
-                continue
-            hr = pred.get("hit_result") or {}
-            for ball in hr.get("red_hits", []):
-                if ball in red_models and model_name not in seen_red[ball]:
-                    seen_red[ball].add(model_name)
-                    red_models[ball].append(model_name)
-            if hr.get("blue_hit") and model_name not in seen_blue:
-                seen_blue.add(model_name)
-                blue_models.append(model_name)
-
-    rows = []
-    ordered = [(ball, "red") for ball in red_balls] + [(blue_ball, "blue")]
-    for i, (ball, color) in enumerate(ordered):
-        if color == "red":
-            names = red_models.get(ball, [])
-        else:
-            names = blue_models
-        model_text = "、".join(html.escape(str(n)) for n in names) or "&nbsp;"
-        bg = "#f8fafc" if i % 2 == 0 else "#ffffff"
-        rows.append(
-            f'<tr style="background:{bg}">'
-            f'<td style="padding:6px 8px;text-align:center;width:64px">{_ball(ball, color, size=20)}</td>'
-            f'<td style="padding:6px 8px;color:#475569;font-size:12px;line-height:1.6">{model_text}</td>'
-            f'</tr>'
-        )
-
-    note = (
-        f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'第{latest.get("period","")}期 · 未命中留空</div>'
-    )
-    return note + _render_table(["开奖球", "命中模型"], rows)
 
 
 # 邮件「最佳组合」内的名称精简：模型名 → 短名；策略名 → 去掉模型前缀后的差异部分
@@ -809,9 +751,9 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         )
         cells = (
             f'<td style="padding:6px 8px">{combo}</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#dc2626;font-size:12px;white-space:nowrap">{e["total4"]} 次</td>'
             f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#b45309;font-size:12px;white-space:nowrap">{e["total6"]} 次</td>'
             f'<td style="padding:6px 8px;text-align:center;font-weight:600;color:#0f766e;font-size:12px;white-space:nowrap">{e["total5"]} 次</td>'
+            f'<td style="padding:6px 8px;text-align:center;font-weight:700;color:#dc2626;font-size:12px;white-space:nowrap">{e["total4"]} 次</td>'
         )
         rows.append(_row(i, cells))
 
@@ -821,21 +763,21 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
         f'共 {stat_periods} 期 · 展示前 {len(arr)} 名 · 按总球数=6次数降序 · 总X/Y=累计命中/期数{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "组合（模型+策略）", "总球数<br>去重≥4", "总球数=6<br>次数", "总球数=5<br>次数"], rows
+        ["#", "组合（模型+策略）", "总球数=6<br>次数", "总球数=5<br>次数", "总球数≥4<br>次数"], rows
     )
 
 
 def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
                                         top_by_model=None, limit=5, data_stale=False):
     """最奖组合 — 按每个「模型+策略」的历史总中奖金额降序取前 limit 名，
-    展示总中奖金额、总命中球数=5 / ≥4 的期数，以及该策略对下期未开奖期号的预测号码。"""
+    展示总中奖金额、总命中球数≥5 / ≥4 的期数，以及该策略对下期未开奖期号的预测号码。"""
     stats, _ = _collect_strategy_stats(hist, top_by_model)
     if not stats:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
 
     arr = sorted(
         (s for s in stats.values() if s["prize"] > 0),
-        key=lambda x: (-x["prize"], -x["hit5"], -x["hit4plus"], -x["total"], x["model"], x["strategy"]),
+        key=lambda x: (-x["prize"], -x["hit5plus"], -x["hit4plus"], -x["total"], x["model"], x["strategy"]),
     )[:limit]
     if not arr:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无中奖记录)</p>'
@@ -883,7 +825,7 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
         cells = (
             f'<td style="padding:6px 8px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
             f'<td style="padding:6px 8px;text-align:center;font-size:12px;font-weight:700;color:#b45309;white-space:nowrap">{_format_prize(r["prize"])}</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-size:12px;color:#dc2626;font-weight:600;white-space:nowrap">{r["hit5"]} 次</td>'
+            f'<td style="padding:6px 8px;text-align:center;font-size:12px;color:#dc2626;font-weight:600;white-space:nowrap">{r["hit5plus"]} 次</td>'
             f'<td style="padding:6px 8px;text-align:center;font-size:12px;color:#0f766e;font-weight:600;white-space:nowrap">{r["hit4plus"]} 次</td>'
             f'<td style="padding:6px 8px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
         )
@@ -895,7 +837,7 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
         f'前 3 策略 · 命中球数=红+蓝 · {PRIZE_NOTE}{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "模型·策略", "总中奖金额", "命中5球", "命中≥4球", "下期预测号码"], rows
+        ["#", "模型·策略", "总中奖金额", "命中≥5球", "命中≥4球", "下期预测号码"], rows
     )
 
 
@@ -970,9 +912,6 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         hist, limit=10, top_by_model=top_by_model
     )
 
-    # 单球命中（紧随最新一期）
-    single_ball_html = _build_single_ball_hits_html(hist, latest, top_by_model=top_by_model)
-
     # 最佳组合（历史两两组合统计 + 下期预测号码）
     best_combo_html = _build_best_combinations_html(
         hist, pred, latest_period, top_by_model=top_by_model, limit=5,
@@ -993,7 +932,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
     )
 
     # 邮件板块顺序：
-    # 最新一期 → 单球命中 → 本期命中 Top 5 → 最奖组合 Top 5
+    # 最新一期 → 本期命中 Top 5 → 最奖组合 Top 5
     # → 最佳组合 Top 5 → 历史排行 Top 10 → 模型推荐
     html = f'''
     <div style="max-width:600px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#ffffff;padding:0;color:#1e293b">
@@ -1007,8 +946,6 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {commit_html}
         {_SECTION.format("🏆 最新一期")}
         {_build_latest_draw_html(latest, nd, data_stale=data_stale)}
-        {_SECTION.format("🔍 单球命中")}
-        {single_ball_html}
         {_SECTION.format("🎯 本期命中 Top 5")}
         {latest_rank_html}
         {_SECTION.format("💰 最奖组合 Top 5")}
