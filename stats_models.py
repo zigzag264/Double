@@ -30,6 +30,7 @@ import math
 import os
 import random
 import statistics
+import zlib
 
 RED_POOL = [f"{i:02d}" for i in range(1, 34)]
 BLUE_POOL = [f"{i:02d}" for i in range(1, 17)]
@@ -111,6 +112,114 @@ def _pick_blue(score, avoid=""):
     return ranked[0] if ranked else "01"
 
 
+# ==================== 随机性增强（基本模型评分不变） ====================
+# 这 7 个模型确定性取 Top6 时各组高度重叠、4 球以上命中偏少：
+# 保留原模型评分作为权重，改为「评分加权随机抽样」，并用期号+模型确定种子保证可复现。
+RANDOMIZED_MODEL_IDS = {
+    "markov-chain", "bayesian", "normal-distribution", "monte-carlo",
+    "frequency-hot", "cold-miss", "ewma",
+}
+RED_SAMPLE_FLOOR = 0.2     # 红球抽样权重地板：越大随机性越强
+BLUE_SAMPLE_FLOOR = 0.25   # 蓝球抽样权重地板
+
+
+def _make_rngs(target_period, model_id, count=4):
+    """按「期号 + 模型」派生每组稳定随机数生成器（同参数重跑结果一致）。"""
+    base = zlib.crc32(f"{target_period}|{model_id}".encode("utf-8"))
+    return [random.Random((base + 1009 * i + 17) & 0xFFFFFFFF) for i in range(count)]
+
+
+def _rng_at(rngs, idx):
+    return rngs[idx] if rngs and idx < len(rngs) else None
+
+
+def _weighted_sample(weights, k, rng):
+    """按权重无放回抽取 k 个号码。"""
+    pool = list(weights)
+    picked = []
+    while pool and len(picked) < k:
+        total = sum(max(0.0, weights[x]) for x in pool)
+        if total <= 0:
+            pick = rng.choice(pool)
+        else:
+            r = rng.random() * total
+            acc = 0.0
+            pick = pool[-1]
+            for x in pool:
+                acc += max(0.0, weights[x])
+                if r <= acc:
+                    pick = x
+                    break
+        picked.append(pick)
+        pool.remove(pick)
+    return picked
+
+
+def _random_weights(score, floor):
+    """评分归一化后与均匀分布混合：floor + (1-floor)*norm，保留模型偏置。"""
+    norm = _normalize(score)
+    return {k: floor + (1.0 - floor) * norm[k] for k in score}
+
+
+def _pick_reds_random(score, rng, avoid=set()):
+    """评分加权无放回随机抽 6 个红球；rng 为 None 时退化为原确定性 Top6。"""
+    if rng is None:
+        return _pick_reds(score, avoid)
+    weights = {k: v for k, v in _random_weights(score, RED_SAMPLE_FLOOR).items()
+               if k not in avoid}
+    return _sort_reds(_weighted_sample(weights, 6, rng))
+
+
+def _pick_blue_random(score, rng, avoid=""):
+    """评分加权随机抽 1 个蓝球；rng 为 None 时退化为原确定性首选。"""
+    if rng is None:
+        return _pick_blue(score, avoid)
+    weights = {k: v for k, v in _random_weights(score, BLUE_SAMPLE_FLOOR).items()
+               if k != avoid}
+    picked = _weighted_sample(weights, 1, rng)
+    return picked[0] if picked else _pick_blue(score, avoid)
+
+
+def _zone_balanced_reds_random(score, rng):
+    """每区间按评分加权随机取 2 个红球，共 6 个。"""
+    if rng is None:
+        return _zone_balanced_reds(score)
+    picked = []
+    for zone in (0, 1, 2):
+        cand = [r for r in RED_POOL if _zones(int(r)) == zone]
+        weights = _random_weights({r: score.get(r, 0) for r in cand}, RED_SAMPLE_FLOOR)
+        picked.extend(_weighted_sample(weights, 2, rng))
+    return _sort_reds(picked)
+
+
+def _top_score_subset_random(score, rng, pool_size=12, pick=6, lo=95, hi=115):
+    """Top 候选内枚举满足和值约束的组合，按组合总分加权随机抽取一组。"""
+    if rng is None:
+        return _top_score_subset(score, pool_size=pool_size, pick=pick, lo=lo, hi=hi)
+    tops = sorted(score, key=lambda n: score[n], reverse=True)[:pool_size]
+    combos, vals = [], []
+    for comb in itertools.combinations(tops, pick):
+        s = sum(int(n) for n in comb)
+        if lo <= s <= hi:
+            combos.append(comb)
+            vals.append(sum(score[n] for n in comb))
+    if not combos:
+        return _pick_reds_random(score, rng)
+    mn, mx = min(vals), max(vals)
+    if mx - mn < 1e-12:
+        weights = [1.0] * len(combos)
+    else:
+        weights = [RED_SAMPLE_FLOOR + (1.0 - RED_SAMPLE_FLOOR) * (v - mn) / (mx - mn)
+                   for v in vals]
+    r = rng.random() * sum(weights)
+    acc = 0.0
+    for comb, w in zip(combos, weights):
+        acc += w
+        if r <= acc:
+            return _sort_reds(comb)
+    return _sort_reds(combos[-1])
+
+
 # ==================== 蓝球预测策略（重构，关联规则除外） ====================
 
 BLUE_COOC_WINDOW = 50      # 红球共现观察窗口
@@ -170,9 +279,9 @@ def _blue_score(chrono, reds_chosen, variant=1):
     return {b: wp * primary[b] + (1.0 - wp) * cooc[b] for b in BLUE_POOL}
 
 
-def _pick_blue_for_reds(chrono, reds_chosen, variant=1):
-    """按重构后的蓝球综合评分为所选红球取蓝球。"""
-    return _pick_blue(_blue_score(chrono, reds_chosen, variant))
+def _pick_blue_for_reds(chrono, reds_chosen, variant=1, rng=None):
+    """按重构后的蓝球综合评分为所选红球取蓝球（rng 提供时按评分加权随机抽取）。"""
+    return _pick_blue_random(_blue_score(chrono, reds_chosen, variant), rng)
 
 
 def _zone_balanced_reds(score):
@@ -294,7 +403,7 @@ def _dedup_groups(groups, red_score, blue_score):
 
 # ==================== 模型 1: 马尔可夫链 ====================
 
-def _model_markov(chrono, history):
+def _model_markov(chrono, history, rngs=None):
     n = len(chrono)
     trans = {x: {y: 0.0 for y in RED_POOL} for x in RED_POOL}
     appear = {x: 0.0 for x in RED_POOL}
@@ -343,9 +452,9 @@ def _model_markov(chrono, history):
 
     # G1 一阶
     g1r = trans_from_seeds(lr, [1.0] * len(lr))
-    g1_reds = _pick_reds(g1r)
+    g1_reds = _pick_reds_random(g1r, _rng_at(rngs, 0))
     g1b = _blue_score(chrono, g1_reds, 1)
-    g1 = _make_group(1, "一阶马尔可夫", g1_reds, _pick_blue(g1b),
+    g1 = _make_group(1, "一阶马尔可夫", g1_reds, _pick_blue_random(g1b, _rng_at(rngs, 0)),
                      "相邻期红→红转移矩阵；从上期6红出发转移概率加和取Top6")
 
     # G2 二阶
@@ -356,15 +465,17 @@ def _model_markov(chrono, history):
     seeds2 += lr
     w2 += [1.0] * len(lr)
     g2r = trans_from_seeds(seeds2, w2)
-    g2_reds = _pick_reds(g2r)
-    g2 = _make_group(2, "二阶马尔可夫", g2_reds, _pick_blue_for_reds(chrono, g2_reds, 2),
+    g2_reds = _pick_reds_random(g2r, _rng_at(rngs, 1))
+    g2 = _make_group(2, "二阶马尔可夫", g2_reds,
+                     _pick_blue_for_reds(chrono, g2_reds, 2, rng=_rng_at(rngs, 1)),
                      "上两期种子按权重0.6:1.0的转移")
 
     # G3 平稳分布 × 一阶
     st = stationary()
     g3r = {y: 0.5 * _normalize(st)[y] + 0.5 * _normalize(g1r)[y] for y in RED_POOL}
-    g3_reds = _pick_reds(g3r)
-    g3 = _make_group(3, "平稳分布融合", g3_reds, _pick_blue_for_reds(chrono, g3_reds, 3),
+    g3_reds = _pick_reds_random(g3r, _rng_at(rngs, 2))
+    g3 = _make_group(3, "平稳分布融合", g3_reds,
+                     _pick_blue_for_reds(chrono, g3_reds, 3, rng=_rng_at(rngs, 2)),
                      "马尔可夫平稳分布与一阶转移各50%融合")
 
     # G4 最近 7 期滑动（5→7：回测整体命中略升）
@@ -377,8 +488,9 @@ def _model_markov(chrono, history):
                 seeds4.append(x)
                 w4.append(wt)
     g4r = trans_from_seeds(seeds4, w4)
-    g4_reds = _pick_reds(g4r)
-    g4 = _make_group(4, "滑动多期马尔可夫", g4_reds, _pick_blue_for_reds(chrono, g4_reds, 4),
+    g4_reds = _pick_reds_random(g4r, _rng_at(rngs, 3))
+    g4 = _make_group(4, "滑动多期马尔可夫", g4_reds,
+                     _pick_blue_for_reds(chrono, g4_reds, 4, rng=_rng_at(rngs, 3)),
                      "最近7期种子衰减加权(0.2→1.0)的转移概率")
 
     return [g1, g2, g3, g4], g1r, g1b
@@ -399,29 +511,33 @@ def _shrink(chrono, window, w, pool):
     return {x: (w * prior[x] + nrec * recp[x]) / (w + nrec) for x in pool}
 
 
-def _model_bayes(chrono, history):
+def _model_bayes(chrono, history, rngs=None):
     # G1 强先验
     r1 = _shrink(chrono, 30, 12, RED_POOL)
-    g1_reds = _pick_reds(r1)
-    g1 = _make_group(1, "贝叶斯·强先验", g1_reds, _pick_blue_for_reds(chrono, g1_reds, 1),
+    g1_reds = _pick_reds_random(r1, _rng_at(rngs, 0))
+    g1 = _make_group(1, "贝叶斯·强先验", g1_reds,
+                     _pick_blue_for_reds(chrono, g1_reds, 1, rng=_rng_at(rngs, 0)),
                      "Beta收缩，先验强度w=12（保守，向全史频率回归）")
     # G2 弱先验
     r2 = _shrink(chrono, 30, 2, RED_POOL)
-    g2_reds = _pick_reds(r2)
-    g2 = _make_group(2, "贝叶斯·弱先验", g2_reds, _pick_blue_for_reds(chrono, g2_reds, 2),
+    g2_reds = _pick_reds_random(r2, _rng_at(rngs, 1))
+    g2 = _make_group(2, "贝叶斯·弱先验", g2_reds,
+                     _pick_blue_for_reds(chrono, g2_reds, 2, rng=_rng_at(rngs, 1)),
                      "Beta收缩，先验强度w=2（跟随近期）")
     # G3 三窗加权似然（5:3:2→4:3:3：提升30期占比，回测全sw稳定改善 total/all）
     p5 = _normalize(_shrink(chrono, 5, 4, RED_POOL))
     p10 = _normalize(_shrink(chrono, 10, 4, RED_POOL))
     p30 = _normalize(_shrink(chrono, 30, 4, RED_POOL))
     r3 = {x: 0.4 * p5[x] + 0.3 * p10[x] + 0.3 * p30[x] for x in RED_POOL}
-    g3_reds = _pick_reds(r3)
-    g3 = _make_group(3, "贝叶斯·三窗后验", g3_reds, _pick_blue_for_reds(chrono, g3_reds, 3),
+    g3_reds = _pick_reds_random(r3, _rng_at(rngs, 2))
+    g3 = _make_group(3, "贝叶斯·三窗后验", g3_reds,
+                     _pick_blue_for_reds(chrono, g3_reds, 3, rng=_rng_at(rngs, 2)),
                      "5/10/30期似然加权(4:3:3)，先验强度w=4")
     # G4 全历史后验
     r4 = _shrink(chrono, len(chrono), 6, RED_POOL)
-    g4_reds = _pick_reds(r4)
-    g4 = _make_group(4, "贝叶斯·全史后验", g4_reds, _pick_blue_for_reds(chrono, g4_reds, 4),
+    g4_reds = _pick_reds_random(r4, _rng_at(rngs, 3))
+    g4 = _make_group(4, "贝叶斯·全史后验", g4_reds,
+                     _pick_blue_for_reds(chrono, g4_reds, 4, rng=_rng_at(rngs, 3)),
                      "以全部历史频率为似然的后验估计")
 
     return [g1, g2, g3, g4], r1, _blue_score(chrono, g1_reds, 1)
@@ -447,21 +563,25 @@ def _zscore(chrono, window, pool):
     return z
 
 
-def _model_normal(chrono, history):
+def _model_normal(chrono, history, rngs=None):
     zr = _zscore(chrono, 30, RED_POOL)
 
-    g1_reds = _pick_reds(zr)
-    g1 = _make_group(1, "Z高分热选", g1_reds, _pick_blue_for_reds(chrono, g1_reds, 1),
+    g1_reds = _pick_reds_random(zr, _rng_at(rngs, 0))
+    g1 = _make_group(1, "Z高分热选", g1_reds,
+                     _pick_blue_for_reds(chrono, g1_reds, 1, rng=_rng_at(rngs, 0)),
                      "近30期出现率相对全史的标准化偏离最大Top6（统计显著的热号）")
     zlo = {r: -zr[r] for r in RED_POOL}
-    g2_reds = _pick_reds(zlo)
-    g2 = _make_group(2, "Z低分回补", g2_reds, _pick_blue_for_reds(chrono, g2_reds, 2),
+    g2_reds = _pick_reds_random(zlo, _rng_at(rngs, 1))
+    g2 = _make_group(2, "Z低分回补", g2_reds,
+                     _pick_blue_for_reds(chrono, g2_reds, 2, rng=_rng_at(rngs, 1)),
                      "均值回归：偏离期望出现率最负的6个号")
-    g3_reds = _top_score_subset(zr, pool_size=12, lo=95, hi=115)
-    g3 = _make_group(3, "和值约束Z选", g3_reds, _pick_blue_for_reds(chrono, g3_reds, 3),
+    g3_reds = _top_score_subset_random(zr, _rng_at(rngs, 2), pool_size=12, lo=95, hi=115)
+    g3 = _make_group(3, "和值约束Z选", g3_reds,
+                     _pick_blue_for_reds(chrono, g3_reds, 3, rng=_rng_at(rngs, 2)),
                      "Top12候选内枚举组合，满足和值[95,115]且总z最大（正态和值约束）")
-    g4_reds = _zone_balanced_reds(zr)
-    g4 = _make_group(4, "三区间Z平衡", g4_reds, _pick_blue_for_reds(chrono, g4_reds, 4),
+    g4_reds = _zone_balanced_reds_random(zr, _rng_at(rngs, 3))
+    g4 = _make_group(4, "三区间Z平衡", g4_reds,
+                     _pick_blue_for_reds(chrono, g4_reds, 4, rng=_rng_at(rngs, 3)),
                      "每个区间(1-11/12-22/23-33)取z前2，均衡覆盖")
 
     return [g1, g2, g3, g4], zr, _blue_score(chrono, g1_reds, 1)
@@ -475,7 +595,7 @@ def _poisson_score(chrono, window):
     return {r: 1 - math.exp(-lam[r]) for r in RED_POOL}  # P(至少出现1次) ≈ 1 - e^{-λ}
 
 
-def _model_poisson(chrono, history):
+def _model_poisson(chrono, history, rngs=None):
     wins = [10, 20, 30, 50]
     labels = ["10期", "20期", "30期", "50期"]
     groups = []
@@ -490,7 +610,7 @@ def _model_poisson(chrono, history):
 
 # ==================== 模型 5: 蒙特卡洛模拟 ====================
 
-def _montecarlo_model(chrono, history):
+def _montecarlo_model(chrono, history, rngs=None):
     full = _red_counts(chrono)
     red_w = [full[r] + 0.5 for r in RED_POOL]
     params = [
@@ -530,11 +650,12 @@ def _montecarlo_model(chrono, history):
                 red_count[r] += 1
             done += 1
 
-        reds = _pick_reds(red_count)
+        rng = _rng_at(rngs, i - 1)
+        reds = _pick_reds_random(red_count, rng)
         b = _blue_score(chrono, reds, i)
         if i == 1:
             canonical = (red_count, b)
-        groups.append(_make_group(i, f"蒙特卡洛·{tag}", reds, _pick_blue(b),
+        groups.append(_make_group(i, f"蒙特卡洛·{tag}", reds, _pick_blue_random(b, rng),
                                   f"种子{seed}；10,000次加权抽样，和值[{lo},{hi}]、奇偶[{olo},{ohi}]、" +
                                   ("三区间全覆盖" if zone_req else "无区间约束") + "；按选中率取Top6"))
 
@@ -562,7 +683,7 @@ def _hot_score(chrono, wa, wb, wc, pool):
     return {x: wa * f5[x] / n5 + wb * f10[x] / n10 + wc * f30[x] / n30 for x in pool}
 
 
-def _model_freq(chrono, history):
+def _model_freq(chrono, history, rngs=None):
     schemes = [
         (5, 3, 2, "5:3:2"), (3, 2, 1, "3:2:1"), (1, 1, 1, "1:1:1"), (2, 1, 0.5, "2:1:0.5"),
     ]
@@ -570,11 +691,12 @@ def _model_freq(chrono, history):
     canonical = None
     for i, (wa, wb, wc, lab) in enumerate(schemes, start=1):
         r = _hot_score(chrono, wa, wb, wc, RED_POOL)
-        reds = _zone_balanced_reds(r) if i <= 2 else _pick_reds(r)
+        rng = _rng_at(rngs, i - 1)
+        reds = _zone_balanced_reds_random(r, rng) if i <= 2 else _pick_reds_random(r, rng)
         b = _blue_score(chrono, reds, i)
         if i == 1:
             canonical = (r, b)
-        groups.append(_make_group(i, f"热号加权·{lab}", reds, _pick_blue(b),
+        groups.append(_make_group(i, f"热号加权·{lab}", reds, _pick_blue_random(b, rng),
                                   f"5期×{wa} + 10期×{wb} + 30期×{wc} 加权频率"))
     g1r, g1b = canonical if canonical else ({}, {})
     return groups, g1r, g1b
@@ -601,31 +723,35 @@ def _gap_stats(chrono, extract):
     return gaps, mean
 
 
-def _model_cold(chrono, history):
+def _model_cold(chrono, history, rngs=None):
     rg, rm = _gap_stats(chrono, lambda d: d.get("red_balls", []))
     n = len(chrono)
 
     # G1 纯遗漏
     r_g1 = {x: rg.get(x, 0) for x in RED_POOL}
-    g1_reds = _pick_reds(r_g1)
-    g1 = _make_group(1, "强遗漏回补", g1_reds, _pick_blue_for_reds(chrono, g1_reds, 1),
+    g1_reds = _pick_reds_random(r_g1, _rng_at(rngs, 0))
+    g1 = _make_group(1, "强遗漏回补", g1_reds,
+                     _pick_blue_for_reds(chrono, g1_reds, 1, rng=_rng_at(rngs, 0)),
                      "当前遗漏最大Top6（冷号极端）")
     # G2 期望回补（遗漏 − 平均遗漏）
     r2 = {x: rg.get(x, 0) - rm.get(x, n) for x in RED_POOL}
-    g2_reds = _pick_reds(r2)
-    g2 = _make_group(2, "期望回补", g2_reds, _pick_blue_for_reds(chrono, g2_reds, 2),
+    g2_reds = _pick_reds_random(r2, _rng_at(rngs, 1))
+    g2 = _make_group(2, "期望回补", g2_reds,
+                     _pick_blue_for_reds(chrono, g2_reds, 2, rng=_rng_at(rngs, 1)),
                      "遗漏 − 平均遗漏 差值最大Top6")
     # G3 冷热折中（0.6:0.4→0.5:0.5：回测两时段稳定提升命中）
     hot_r = _hot_score(chrono, 5, 3, 2, RED_POOL)
     r3n = _normalize(r2)
     hot_rn = _normalize(hot_r)
     r3 = {x: 0.5 * r3n[x] + 0.5 * hot_rn[x] for x in RED_POOL}
-    g3_reds = _pick_reds(r3)
-    g3 = _make_group(3, "冷热折中", g3_reds, _pick_blue_for_reds(chrono, g3_reds, 3),
+    g3_reds = _pick_reds_random(r3, _rng_at(rngs, 2))
+    g3 = _make_group(3, "冷热折中", g3_reds,
+                     _pick_blue_for_reds(chrono, g3_reds, 3, rng=_rng_at(rngs, 2)),
                      "50%期望回补 + 50%频率热号")
     # G4 和值约束（[90,120]→[95,125]：更贴合均值区间）
-    g4_reds = _top_score_subset(r2, pool_size=12, lo=95, hi=125)
-    g4 = _make_group(4, "遗漏+和值约束", g4_reds, _pick_blue_for_reds(chrono, g4_reds, 4),
+    g4_reds = _top_score_subset_random(r2, _rng_at(rngs, 3), pool_size=12, lo=95, hi=125)
+    g4 = _make_group(4, "遗漏+和值约束", g4_reds,
+                     _pick_blue_for_reds(chrono, g4_reds, 4, rng=_rng_at(rngs, 3)),
                      "期望回补Top12内枚举和值[95,125]")
 
     return [g1, g2, g3, g4], r2, _blue_score(chrono, g2_reds, 2)
@@ -642,17 +768,18 @@ def _ewma(chrono, alpha, pool):
     return v
 
 
-def _model_ewma(chrono, history):
+def _model_ewma(chrono, history, rngs=None):
     alphas = [(0.1, "慢"), (0.3, "中"), (0.5, "较快"), (0.7, "快")]
     groups = []
     canonical = None
     for i, (a, lab) in enumerate(alphas, start=1):
         r = _ewma(chrono, a, RED_POOL)
-        reds = _pick_reds(r)
+        rng = _rng_at(rngs, i - 1)
+        reds = _pick_reds_random(r, rng)
         b = _blue_score(chrono, reds, i)
         if i == 1:
             canonical = (r, b)
-        groups.append(_make_group(i, f"EWMA·α={a}", reds, _pick_blue(b),
+        groups.append(_make_group(i, f"EWMA·α={a}", reds, _pick_blue_random(b, rng),
                                   f"0/1序列指数平滑α={a}（{lab}）"))
     g1r, g1b = canonical if canonical else ({}, {})
     return groups, g1r, g1b
@@ -702,7 +829,7 @@ def _apriori_blue(chrono, reds_chosen, window=None):
     return sc
 
 
-def _model_apriori(chrono, history):
+def _model_apriori(chrono, history, rngs=None):
     last = chrono[-1]
     lr = last.get("red_balls", [])
     hot6 = _pick_reds(_hot_score(chrono, 5, 3, 2, RED_POOL))
@@ -743,7 +870,7 @@ def _combine(vecs, mode):
     return out
 
 
-def _model_ensemble(chrono, history, canonical):
+def _model_ensemble(chrono, history, canonical, rngs=None):
     red_vecs = [_normalize(v[0]) for v in canonical.values()]
     f30r = _normalize(_red_counts(_recent(chrono, 30)))
 
@@ -799,7 +926,9 @@ def generate_stats_predictions(target_period, prediction_date, history_data):
     models = []
     canonical = {}
     for meta, fn in _STATS_MODELS[:9]:  # 前 9 个模型
-        groups, red_score, blue_score = fn(chrono, history)
+        rngs = (_make_rngs(target_period, meta["id"])
+                if meta["id"] in RANDOMIZED_MODEL_IDS else None)
+        groups, red_score, blue_score = fn(chrono, history, rngs=rngs)
         groups = _dedup_groups(groups, red_score, blue_score)
         models.append({
             "prediction_date": prediction_date,
