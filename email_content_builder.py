@@ -194,10 +194,11 @@ def _tint(model_id):
 
 def _build_predictions_html(pred, latest_period="", next_period="", top_by_model=None,
                             data_stale=False, hist=None):
-    """模型推荐 HTML（含过期检测；每个模型按历史准确率取前 3 种策略）。
+    """模型推荐 HTML（含过期检测；每个模型按历史准确率取前 3 种策略，
+    模型内策略按历史总中奖金额从高到低排列）。
 
-    整体以单个表格展示全部「模型+策略」预测；模型按其历史累计红球命中
-    （展示策略的 redTotal 之和）从高到低排列。
+    整体以单个表格展示全部「模型+策略」预测；模型按其展示策略的总中奖金额
+    从高到低排列（并列时看累计红球）。
     """
     if not pred or not pred.get("models"):
         return '<p style="color:#94a3b8;font-size:13px">(暂无预测数据)</p>'
@@ -220,22 +221,31 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     models = pred["models"]
     stats, _ = _collect_strategy_stats(hist, top_by_model)
 
-    # 先按模型聚合展示策略的累计红球，再按总数降序（同分保持原顺序）
+    # 先按模型聚合展示策略的总中奖金额与累计红球，再按奖金总和降序（并列看累计红球）
     model_rows = []
     for order, m in enumerate(models):
         model_id = m.get("model_id") or m.get("model_name", "")
         predictions = _filter_model_predictions(m, top_by_model, TOP_STRATEGIES_PER_MODEL)
         predictions = _keep_top_red_strategies(predictions, model_id, stats, MODEL_RECOMMEND_PER_MODEL)
+        # 模型内策略按历史总中奖金额从高到低排序（并列保持原顺序）
+        indexed = list(enumerate(predictions))
+        indexed.sort(key=lambda ig: (
+            -stats.get(f"{model_id}|{ig[1].get('strategy', '—')}", {}).get("prize", 0),
+            ig[0],
+        ))
+        predictions = [g for _, g in indexed]
         total = 0
+        prize_total = 0
         for g in predictions:
             st = stats.get(f"{model_id}|{g.get('strategy', '—')}")
             if st:
                 total += st["redTotal"]
-        model_rows.append((total, order, m, predictions))
-    model_rows.sort(key=lambda x: (-x[0], x[1]))
+                prize_total += st["prize"]
+        model_rows.append((prize_total, total, order, m, predictions))
+    model_rows.sort(key=lambda x: (-x[0], -x[1], x[2]))
 
     rows = []
-    for total, _, m, predictions in model_rows:
+    for _, total, _, m, predictions in model_rows:
         model_id = m.get("model_id") or m.get("model_name", "")
         name = html.escape(str(m.get("model_name", "—")))
         bg, fg = _tint(model_id)
@@ -272,7 +282,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 按累计红球降序 · {PRIZE_NOTE}
+      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型按奖金总和降序 · 策略按中奖金额降序 · {PRIZE_NOTE}
     </div>
     {table}'''
 
