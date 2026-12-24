@@ -841,6 +841,35 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
     )
 
 
+# 推送邮件中不展示的模型
+EXCLUDED_MODEL_IDS = {"normal-distribution", "markov-chain"}
+EXCLUDED_MODEL_NAMES = {"正态分布(Z-score)", "马尔可夫链"}
+
+
+def _is_excluded_model(model):
+    return (
+        (model.get("model_id") or "") in EXCLUDED_MODEL_IDS
+        or (model.get("model_name") or "") in EXCLUDED_MODEL_NAMES
+    )
+
+
+def _filter_models_for_email(data):
+    """返回剔除排除模型后的 (pred, hist)，不修改原始数据。"""
+    pred = data.get("ai_predictions") or {}
+    hist = data.get("hit_history") or {}
+    if pred.get("models"):
+        pred = dict(pred)
+        pred["models"] = [m for m in pred["models"] if not _is_excluded_model(m)]
+    if hist.get("predictions_history"):
+        hist = dict(hist)
+        hist["predictions_history"] = [
+            {**rec, "models": [m for m in rec.get("models", [])
+                               if not _is_excluded_model(m)]}
+            for rec in hist["predictions_history"]
+        ]
+    return pred, hist
+
+
 def build_html_digest(data, warnings, generated_at, commit_info=None):
     """
     构建 HTML 邮件正文。
@@ -852,8 +881,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         commit_info: 可选，push 通知的提交信息 dict，含 author / message / files / stat
     """
     lh = data.get("lottery_history") or {}
-    pred = data.get("ai_predictions") or {}
-    hist = data.get("hit_history") or {}
+    pred, hist = _filter_models_for_email(data)
     latest = lh.get("data", [{}])[0] if lh.get("data") else {}
     nd = lh.get("next_draw", {})
     latest_period = latest.get("period", "")
