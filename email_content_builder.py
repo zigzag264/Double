@@ -39,7 +39,7 @@ PRIZE_RULES = {
     (1, True): 5,           # 六等奖
     (0, True): 5,           # 六等奖
 }
-PRIZE_NOTE = "奖金按双色球规则估算（一/二等奖 500 万/10 万）"
+PRIZE_NOTE = "奖金按规则估算"
 
 
 def _prize_for_hit(red_hits, blue_hit):
@@ -299,7 +299,7 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     )
     return f'''
     <div style="font-size:13px;color:#64748b;margin-bottom:12px">
-      目标期号: {pred.get("target_period","")} · 预测日期: {pred.get("prediction_date","")} · 模型按奖金总和降序 · 策略按中奖金额降序 · {PRIZE_NOTE}
+      目标期号 {pred.get("target_period","")} · 预测日期 {pred.get("prediction_date","")} · 按奖金降序 · {PRIZE_NOTE}
     </div>
     {table}'''
 
@@ -780,7 +780,7 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
     pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'共 {stat_periods} 期 · 展示前 {len(arr)} 名 · 按总球数=6次数降序 · 总X/Y=累计命中/期数{pred_note}</div>'
+        f'共 {stat_periods} 期 · 总X/Y=累计命中/期数{pred_note}</div>'
     )
     return note + _render_table(
         ["#", "组合（模型+策略）", "总球数=6<br>次数", "总球数=5<br>次数", "总球数≥4<br>次数"], rows
@@ -790,8 +790,8 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
 def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
                                         top_by_model=None, limit=5, data_stale=False):
     """最奖组合 — 按每个「模型+策略」的历史总中奖金额降序取前 limit 名，
-    展示总中奖金额、≥5球/≥4球期数、历史最多命中、红/蓝累计命中、统计期数，
-    以及该策略对下期未开奖期号的预测号码。"""
+    展示总中奖金额、5/4/max（≥5球期数/≥4球期数/单期最多命中球数）、
+    红/蓝/期数（累计红球/蓝球/统计期数），以及该策略对下期未开奖期号的预测号码。"""
     stats, _ = _collect_strategy_stats(hist, top_by_model)
     if not stats:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
@@ -843,31 +843,35 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
             f'{html.escape(str(_short_model_name(r["model"])))}·'
             f'{html.escape(str(_short_strategy_name(r["strategy"])))}'
         )
-        stat_style = "padding:4px 4px;text-align:center;font-size:11px;white-space:nowrap;"
+        stat_style = "padding:6px 8px;text-align:center;font-size:12px;white-space:nowrap;"
         cells = (
-            f'<td style="padding:4px 4px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
+            f'<td style="padding:6px 8px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
             f'<td style="{stat_style}font-weight:700;color:#b45309">{_format_prize(r["prize"])}</td>'
-            f'<td style="{stat_style}color:#dc2626;font-weight:600">{r["hit5plus"]} 次</td>'
-            f'<td style="{stat_style}color:#0f766e;font-weight:600">{r["hit4plus"]} 次</td>'
-            f'<td style="{stat_style}color:#475569">{r["best"]}球</td>'
+            f'<td style="{stat_style}">'
+            f'<span style="color:#dc2626;font-weight:600">{r["hit5plus"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#0f766e;font-weight:600">{r["hit4plus"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#475569;font-weight:600">{r["best"]}</span></td>'
             f'<td style="{stat_style}">'
             f'<span style="color:#dc2626;font-weight:600">{r["redTotal"]}</span>'
-            f'/<span style="color:#2563eb;font-weight:600">{r["blueTotal"]}</span></td>'
-            f'<td style="{stat_style}color:#475569">{r["games"]}期</td>'
-            f'<td style="padding:4px 4px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#2563eb;font-weight:600">{r["blueTotal"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#475569;font-weight:600">{r["games"]}</span></td>'
+            f'<td style="padding:6px 8px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
         )
         rows.append(_row(i, cells))
 
     pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'前 3 策略 · 命中球数=红+蓝 · ≥5球/≥4球=命中该球数的期数 · '
-        f'最多=单期最多命中球数 · 红/蓝=累计红球/蓝球命中 · 期数=统计期数 · '
-        f'{PRIZE_NOTE}{pred_note}</div>'
+        f'前 3 策略 · 5/4/max=≥5/≥4球期数/单期最多 · '
+        f'红/蓝/期数=累计红/蓝/期数 · {PRIZE_NOTE}{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "模型·策略", "中奖金额", "≥5球", "≥4球", "历史最多", "红/蓝", "期数", "下期预测"],
-        rows, compact=True,
+        ["#", "模型·策略", "中奖金额", "5/4/max", "红/蓝/期数", "下期预测"],
+        rows,
     )
 
 
@@ -1223,14 +1227,14 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
         )
 
     if completed:
-        track_txt = f"自 {start_period} 期起跟踪 · 本期为第 {cur_index} 期 · 已开奖 {completed} 期"
+        track_txt = f"第 {cur_index} 期，已开奖 {completed} 期"
     else:
-        track_txt = f"自 {start_period} 期起跟踪 · 本期为第 {cur_index} 期 · 尚未开奖，统计为空"
+        track_txt = f"第 {cur_index} 期，待开奖"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'目标期号: {target} · 胆拖 = 5胆+5托+1蓝（5注），互换 = 托作胆·胆作托（5注），'
-        f'合计 10 注 · 按注累计命中球数=红+蓝（≥5球含≥6球）· {track_txt} · '
-        f'选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · {PRIZE_NOTE}</div>'
+        f'目标期号 {target} · 5胆5托+1蓝，含互换共 10 注 · '
+        f'自 {start_period} 期起跟踪（{track_txt}）· '
+        f'权重 全量:近10期={DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · {PRIZE_NOTE}</div>'
     )
     return note + _render_table(
         ["#", "模型", "方案", "胆码（5）", "托码（5）", "蓝球",
