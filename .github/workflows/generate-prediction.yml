@@ -38,7 +38,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/lottery_history.json data/ai_predictions.json data/predictions_history.json fetch_history/lottery_data.json
+          git add data/lottery_history.json data/ai_predictions.json data/predictions_history.json data/dan_tuo_history.json fetch_history/lottery_data.json
           git diff --staged --quiet || git commit -m "chore: generate stats predictions $(date -u '+%Y-%m-%d %H:%M:%S')"
           git pull --rebase origin master
           git push

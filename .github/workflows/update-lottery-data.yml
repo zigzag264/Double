@@ -53,7 +53,7 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add data/lottery_history.json data/ai_predictions.json data/predictions_history.json fetch_history/lottery_data.json
+          git add data/lottery_history.json data/ai_predictions.json data/predictions_history.json data/dan_tuo_history.json fetch_history/lottery_data.json
           git commit -m "chore: update lottery data & predictions $(date +'%Y-%m-%d %H:%M:%S')"
           git pull --rebase origin master
           git push

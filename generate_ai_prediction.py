@@ -14,6 +14,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Dict, Any
 
 from stats_models import generate_stats_predictions
+from dan_tuo_tracker import update_dan_tuo_ledger
 
 # ==================== 配置区 ====================
 # 文件路径
@@ -292,6 +293,16 @@ def generate_predictions() -> Dict[str, Any]:
         "target_period": target_period,
         "models": all_predictions
     }
+
+    # 胆拖组合前瞻跟踪：结算已开奖的往期记录，并记录本期各模型的 5胆5托+1蓝 推荐
+    try:
+        history = {"predictions_history": []}
+        if os.path.exists(PREDICTIONS_HISTORY_FILE):
+            with open(PREDICTIONS_HISTORY_FILE, 'r', encoding='utf-8') as f:
+                history = json.load(f)
+        update_dan_tuo_ledger(result, lottery_data, history)
+    except Exception as e:
+        print(f"  ⚠️  胆拖跟踪更新失败: {type(e).__name__}: {e}")
 
     print(f"✅ 成功生成 {len(all_predictions)} 个统计模型的预测\n")
     return result

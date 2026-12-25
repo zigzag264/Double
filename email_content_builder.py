@@ -4,7 +4,7 @@
 供 email_daily_digest.py 和 email_push_notify.py 共用。
 
 纯函数，无网络 IO：
-  1. load_data()        — 读取 3 个 JSON 数据文件
+  1. load_data()        — 读取 4 个 JSON 数据文件
   2. validate_data()    — 校验数据完整性，返回 (errors, warnings)
   3. build_html_digest() — 渲染 HTML 邮件正文（定时汇总）
 """
@@ -19,6 +19,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HISTORY_FILE     = os.path.join(BASE_DIR, "data", "lottery_history.json")
 PREDICTIONS_FILE = os.path.join(BASE_DIR, "data", "ai_predictions.json")
 HIT_HISTORY_FILE = os.path.join(BASE_DIR, "data", "predictions_history.json")
+DAN_TUO_HISTORY_FILE = os.path.join(BASE_DIR, "data", "dan_tuo_history.json")
 
 # 双色球开奖：每周二/四/日 21:15（北京时间）
 BEIJING_TZ = timezone(timedelta(hours=8))
@@ -76,8 +77,9 @@ def _load(path):
 
 
 def load_data():
-    """加载全部 3 个数据源，各自独立异常隔离。"""
-    result = {"lottery_history": None, "ai_predictions": None, "hit_history": None}
+    """加载全部 4 个数据源，各自独立异常隔离。"""
+    result = {"lottery_history": None, "ai_predictions": None, "hit_history": None,
+              "dan_tuo_history": None}
     try:
         result["lottery_history"] = _load(HISTORY_FILE)
         print(f"  ✓ 双色球历史加载成功 ({len(result['lottery_history'].get('data', []))} 期)")
@@ -94,6 +96,15 @@ def load_data():
         print(f"  ✓ 双色球命中历史加载成功 ({len(recs)} 期记录)")
     except Exception as e:
         print(f"  ✗ 双色球命中历史加载失败: {e}")
+    try:
+        if os.path.exists(DAN_TUO_HISTORY_FILE):
+            result["dan_tuo_history"] = _load(DAN_TUO_HISTORY_FILE)
+            recs = result["dan_tuo_history"].get("records", []) if result["dan_tuo_history"] else []
+            print(f"  ✓ 双色球胆拖跟踪加载成功 ({len(recs)} 期记录)")
+        else:
+            print("  ℹ️  暂无胆拖跟踪记录（生成预测后自动创建）")
+    except Exception as e:
+        print(f"  ✗ 双色球胆拖跟踪加载失败: {e}")
     return result
 
 
@@ -852,6 +863,9 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
 DAN_TUO_DAN_COUNT = 5       # 胆码个数
 DAN_TUO_TUO_COUNT = 5       # 托码个数
 DAN_TUO_POOL_SIZE = 11      # 候选红球池大小（供回测搜索）
+DAN_TUO_RECENT_DRAWS = 10   # 近十期窗口
+DAN_TUO_FULL_WEIGHT = 7     # 全量数据权重
+DAN_TUO_RECENT_WEIGHT = 3   # 近十期数据权重
 
 
 def _all_red_numbers():
@@ -919,12 +933,15 @@ def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_vote
 
     胆拖 = 5 胆 + 5 托 + 1 蓝（5 注单式）；胆拖互换 = 托码作胆、胆码作托
     （另 5 注，蓝球相同），合计 10 注。逐期统计这 10 注单式的命中球数
-    （红球 + 蓝球），以「回测期内命中≥5球的累计注数」为第一目标；
-    并列时依次比较 ≥4球累计注数、胆/托/蓝的当前策略票数，保证结果确定。
+    （红球 + 蓝球）。评分按「全量期均命中数 × 7 + 近十期期均命中数 × 3」
+    加权（两者按期数归一化，避免窗口期数不同导致权重失衡），以命中≥5球为主
+    目标；并列时依次比较加权 ≥4球、胆/托/蓝的当前策略票数，保证结果确定。
     返回 (dan, tuo, blue, hit5, hit4)。
     """
     best = None
     nums = [int(b) for b in pool]
+    n_draws = len(draw_masks)
+    recent_n = min(DAN_TUO_RECENT_DRAWS, n_draws)
     t5_miss, t4_miss = _BET_TABLES[0]
     t5_hit, t4_hit = _BET_TABLES[1]
     for dan in itertools.combinations(nums, DAN_TUO_DAN_COUNT):
@@ -942,7 +959,9 @@ def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_vote
                 tuo_votes += red_votes.get(f"{n:02d}", 0)
             base5 = base4 = 0
             delta5, delta4 = {}, {}
-            for draw_mask, draw_blue in draw_masks:
+            recent_base5 = recent_base4 = 0
+            recent_delta5, recent_delta4 = {}, {}
+            for idx, (draw_mask, draw_blue) in enumerate(draw_masks):
                 d = (draw_mask & dan_mask).bit_count()
                 t = (draw_mask & tuo_mask).bit_count()
                 if d + t == 0:
@@ -953,50 +972,49 @@ def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_vote
                 base4 += m4
                 delta5[draw_blue] = delta5.get(draw_blue, 0) + (h5 - m5)
                 delta4[draw_blue] = delta4.get(draw_blue, 0) + (h4 - m4)
+                if idx < recent_n:
+                    recent_base5 += m5
+                    recent_base4 += m4
+                    recent_delta5[draw_blue] = recent_delta5.get(draw_blue, 0) + (h5 - m5)
+                    recent_delta4[draw_blue] = recent_delta4.get(draw_blue, 0) + (h4 - m4)
             for b in blue_candidates:
                 hit5 = base5 + delta5.get(b, 0)
                 hit4 = base4 + delta4.get(b, 0)
-                score = (hit5, hit4, dan_votes, tuo_votes, blue_votes.get(b, 0), -int(b))
+                recent5 = recent_base5 + recent_delta5.get(b, 0)
+                recent4 = recent_base4 + recent_delta4.get(b, 0)
+                # 加权评分（整数，等价于 7 × 全量期均 + 3 × 近十期期均）
+                weighted5 = DAN_TUO_FULL_WEIGHT * hit5 * recent_n + DAN_TUO_RECENT_WEIGHT * recent5 * n_draws
+                weighted4 = DAN_TUO_FULL_WEIGHT * hit4 * recent_n + DAN_TUO_RECENT_WEIGHT * recent4 * n_draws
+                score = (weighted5, weighted4, dan_votes, tuo_votes, blue_votes.get(b, 0), -int(b))
                 if best is None or score > best[0]:
                     best = (score, dan, tuo, b, hit5, hit4)
     if best is None:
         return None
     _, dan, tuo, b, hit5, hit4 = best
     return (
-        [f"{n:02d}" for n in dan],
-        [f"{n:02d}" for n in tuo],
+        [f"{n:02d}" for n in sorted(dan)],
+        [f"{n:02d}" for n in sorted(tuo)],
         b, hit5, hit4,
     )
 
 
-def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_period="",
-                        top_by_model=None, data_stale=False):
-    """胆拖组合 — 每个模型推荐 1 组「5胆 + 5托 + 1蓝」，并给出胆拖互换。
+def compute_dan_tuo_recommendations(models, hist, lottery_history, top_by_model=None):
+    """为给定模型列表逐个计算 5胆5托+1蓝 推荐（回测选 10 注命中≥5球次数最大）。
 
-    胆拖 = 5 胆 + 5 托 + 1 蓝（5 注单式）；胆拖互换 = 托码作胆、胆码作托
-    （另 5 注，蓝球相同），合计 10 注。候选红球按该模型前 3 策略的当前
-    预测票数排序，不足 11 个时用该模型历史预测红球频率补齐；在候选池内
-    回测全部开奖历史，选「10 注累计命中 ≥5 球（红+蓝）次数」最多的组合，
-    并按该次数降序排列。
+    候选红球按该模型前 3 策略的当前预测票数排序，不足 11 个时用该模型
+    历史预测红球频率补齐；在候选池内回测全部开奖历史，按「全量期均命中
+    ≥5球 × 7 + 近十期期均命中≥5球 × 3」加权（全量:近10期 = 7:3），
+    选加权值最大的 5胆5托+1蓝。
+    返回 [{model_id, model_name, dan, tuo, blue}, ...]；无开奖历史时返回 []。
     """
-    if not pred or not pred.get("models"):
-        return '<p style="color:#94a3b8;font-size:13px">(暂无预测数据)</p>'
-
-    target = pred.get("target_period", "")
-    try:
-        target_drawn = bool(target and latest_period) and int(target) <= int(latest_period)
-    except (TypeError, ValueError):
-        target_drawn = False
-    if data_stale or target_drawn:
-        return _expired_notice_html(target, latest_period, next_period)
-
     draw_masks = _draw_masks(lottery_history)
     if not draw_masks:
-        return '<p style="color:#94a3b8;font-size:13px">(暂无开奖历史数据，无法回测胆拖组合)</p>'
-
+        return []
+    if top_by_model is None:
+        top_by_model = _top_strategies_by_model(hist)
     all_reds = _all_red_numbers()
     entries = []
-    for order, m in enumerate(pred["models"]):
+    for order, m in enumerate(models or []):
         model_id = m.get("model_id") or m.get("model_name", "")
         predictions = _filter_model_predictions(m, top_by_model, TOP_STRATEGIES_PER_MODEL)
         if not predictions:
@@ -1020,18 +1038,119 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
         found = _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_votes)
         if not found:
             continue
-        dan, tuo, blue, hit5, hit4 = found
+        dan, tuo, blue, _, _ = found
+        entries.append({
+            "model_id": model_id,
+            "model_name": m.get("model_name", "—"),
+            "dan": dan,
+            "tuo": tuo,
+            "blue": blue,
+        })
+    return entries
+
+
+def evaluate_dan_tuo_entry(entry, actual_result):
+    """按实际开奖统计一组 5胆5托+1蓝（含互换共 10 注单式）的结果。
+
+    每注命中球数 = 红球命中 + 蓝球命中（0/1）。返回：
+      hit6  — 10 注中命中 ≥6 球的注数
+      hit5  — 10 注中命中 ≥5 球的注数（≥5 含 ≥6）
+      prize — 10 注中奖金额合计（按 PRIZE_RULES 估算）
+    """
+    dan = list(entry.get("dan") or [])
+    tuo = list(entry.get("tuo") or [])
+    blue = entry.get("blue", "")
+    actual = actual_result or {}
+    actual_reds = set(actual.get("red_balls", []))
+    blue_hit = bool(blue) and blue == actual.get("blue_ball", "")
+    bets = [set(dan) | {x} for x in tuo] + [set(tuo) | {x} for x in dan]
+    hit6 = hit5 = prize = 0
+    for bet in bets:
+        red_hits = len(bet & actual_reds)
+        total = red_hits + (1 if blue_hit else 0)
+        if total >= 6:
+            hit6 += 1
+        if total >= 5:
+            hit5 += 1
+        prize += _prize_for_hit(red_hits, blue_hit)
+    return {"hit6": hit6, "hit5": hit5, "prize": prize}
+
+
+def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_period="",
+                        top_by_model=None, data_stale=False, ledger=None):
+    """胆拖组合 — 每个模型推荐 1 组「5胆 + 5托 + 1蓝」，并给出胆拖互换（共 10 注）。
+
+    推荐来自胆拖跟踪账本（自 26149 期起每期记录一次；账本缺当前期时按当前
+    预测现算回退）。统计列为前瞻跟踪结果：自跟踪起已开奖各期，10 注单式
+    累计命中 ≥6球 / ≥5球 的注数与中奖金额；尚无已开奖记录时显示 —。
+    """
+    if not pred or not pred.get("models"):
+        return '<p style="color:#94a3b8;font-size:13px">(暂无预测数据)</p>'
+
+    target = pred.get("target_period", "")
+    try:
+        target_drawn = bool(target and latest_period) and int(target) <= int(latest_period)
+    except (TypeError, ValueError):
+        target_drawn = False
+    if data_stale or target_drawn:
+        return _expired_notice_html(target, latest_period, next_period)
+
+    records = (ledger or {}).get("records", []) if isinstance(ledger, dict) else []
+
+    # 前瞻跟踪累计：只统计已开奖并结算（有 result）的记录
+    stats = {}
+    completed = 0
+    for rec in records:
+        if not rec.get("actual_result"):
+            continue
+        completed += 1
+        for m in rec.get("models", []):
+            r = m.get("result") or {}
+            mid = m.get("model_id") or m.get("model_name", "")
+            e = stats.setdefault(mid, {"hit6": 0, "hit5": 0, "prize": 0})
+            e["hit6"] += r.get("hit6", 0)
+            e["hit5"] += r.get("hit5", 0)
+            e["prize"] += r.get("prize", 0)
+
+    # 本期推荐：优先取账本记录（已发布的推荐不再变动），否则按当前预测现算
+    current = next((r for r in records if r.get("target_period") == target), None)
+    if current and current.get("models"):
+        recommendations = current["models"]
+    else:
+        recommendations = compute_dan_tuo_recommendations(
+            pred["models"], hist, lottery_history, top_by_model=top_by_model
+        )
+
+    entries = []
+    for order, m in enumerate(recommendations):
+        if _is_excluded_model(m):
+            continue
+        model_id = m.get("model_id") or m.get("model_name", "")
+        st = stats.get(model_id, {"hit6": 0, "hit5": 0, "prize": 0})
         entries.append({
             "order": order, "model_id": model_id,
             "model": m.get("model_name", "—"),
-            "dan": dan, "tuo": tuo, "blue": blue,
-            "hit5": hit5, "hit4": hit4,
+            "dan": m.get("dan", []), "tuo": m.get("tuo", []), "blue": m.get("blue", ""),
+            "hit6": st["hit6"], "hit5": st["hit5"], "prize": st["prize"],
         })
 
     if not entries:
-        return '<p style="color:#94a3b8;font-size:13px">(暂无可回测的模型预测)</p>'
+        return '<p style="color:#94a3b8;font-size:13px">(暂无胆拖推荐数据)</p>'
 
-    entries.sort(key=lambda e: (-e["hit5"], -e["hit4"], e["order"]))
+    entries.sort(key=lambda e: (-e["hit5"], -e["hit6"], -e["prize"], e["order"]))
+
+    # 跟踪期序：本期是自跟踪开始以来的第几期
+    periods = []
+    for r in records:
+        p = r.get("target_period", "")
+        if p:
+            try:
+                periods.append((int(p), p))
+            except (TypeError, ValueError):
+                continue
+    periods = [p for _, p in sorted(periods)]
+    start_period = periods[0] if periods else target
+    cur_index = periods.index(target) + 1 if target in periods else len(periods) + 1
 
     rows = []
     for i, e in enumerate(entries):
@@ -1049,14 +1168,20 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
             f'<span style="font-family:Consolas,Menlo,monospace;color:#2563eb;font-weight:700;'
             f'font-size:12px">{html.escape(str(e["blue"]))}</span></td>'
         )
-        hit5_cell = (
-            f'<td {span}style="padding:5px 6px;vertical-align:middle;text-align:center;'
-            f'font-weight:700;color:#b45309;font-size:12px;white-space:nowrap">{e["hit5"]} 次</td>'
+        if completed:
+            hit6_html = f'<span style="font-weight:700;color:#dc2626">{e["hit6"]} 次</span>'
+            hit5_html = f'<span style="font-weight:600;color:#0f766e">{e["hit5"]} 次</span>'
+            prize_html = f'<span style="font-weight:700;color:#b45309">{_format_prize(e["prize"])}</span>'
+        else:
+            empty = '<span style="color:#94a3b8;font-weight:400">—</span>'
+            hit6_html = hit5_html = prize_html = empty
+        stat_style = (
+            f'{span}style="padding:5px 5px;vertical-align:middle;text-align:center;'
+            f'font-size:12px;white-space:nowrap"'
         )
-        hit4_cell = (
-            f'<td {span}style="padding:5px 6px;vertical-align:middle;text-align:center;'
-            f'font-weight:600;color:#0f766e;font-size:12px;white-space:nowrap">{e["hit4"]} 次</td>'
-        )
+        hit6_cell = f'<td {stat_style}>{hit6_html}</td>'
+        hit5_cell = f'<td {stat_style}>{hit5_html}</td>'
+        prize_cell = f'<td {stat_style}>{prize_html}</td>'
         dan_html = (
             f'<span style="font-family:Consolas,Menlo,monospace;color:#dc2626;font-weight:700;'
             f'font-size:11px;letter-spacing:.2px">{" ".join(e["dan"])}</span>'
@@ -1065,33 +1190,38 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
             f'<span style="font-family:Consolas,Menlo,monospace;color:#ef4444;'
             f'font-size:11px;letter-spacing:.2px">{" ".join(e["tuo"])}</span>'
         )
-        scheme = 'padding:4px 5px;font-size:11px;white-space:nowrap;'
+        scheme = 'padding:4px 4px;font-size:11px;white-space:nowrap;'
         rows.append(
             f'<tr style="background:{row_bg}">'
-            f'<td {span}style="padding:6px 8px;text-align:center;font-weight:700;font-size:13px;vertical-align:middle">{medal}</td>'
+            f'<td {span}style="padding:6px 5px;text-align:center;font-weight:700;font-size:13px;vertical-align:middle">{medal}</td>'
             f'{model_cell}'
             f'<td style="{scheme}color:#475569">胆拖</td>'
-            f'<td style="padding:4px 5px;white-space:nowrap">{dan_html}</td>'
-            f'<td style="padding:4px 5px;white-space:nowrap">{tuo_html}</td>'
-            f'{blue_cell}{hit5_cell}{hit4_cell}'
+            f'<td style="padding:4px 4px;white-space:nowrap">{dan_html}</td>'
+            f'<td style="padding:4px 4px;white-space:nowrap">{tuo_html}</td>'
+            f'{blue_cell}{hit6_cell}{hit5_cell}{prize_cell}'
             f'</tr>'
         )
         rows.append(
             f'<tr style="background:{row_bg}">'
             f'<td style="{scheme}color:#94a3b8">互换</td>'
-            f'<td style="padding:4px 5px;white-space:nowrap">{tuo_html}</td>'
-            f'<td style="padding:4px 5px;white-space:nowrap">{dan_html}</td>'
+            f'<td style="padding:4px 4px;white-space:nowrap">{tuo_html}</td>'
+            f'<td style="padding:4px 4px;white-space:nowrap">{dan_html}</td>'
             f'</tr>'
         )
 
+    if completed:
+        track_txt = f"自 {start_period} 期起跟踪 · 本期为第 {cur_index} 期 · 已开奖 {completed} 期"
+    else:
+        track_txt = f"自 {start_period} 期起跟踪 · 本期为第 {cur_index} 期 · 尚未开奖，统计为空"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'目标期号: {target} · 回测 {len(draw_masks)} 期 · 胆拖 = 5胆+5托+1蓝（5注），'
-        f'互换 = 托作胆·胆作托（5注），合计 10 注 · 命中球数=红+蓝 · '
-        f'按 10 注累计命中≥5球次数降序</div>'
+        f'目标期号: {target} · 胆拖 = 5胆+5托+1蓝（5注），互换 = 托作胆·胆作托（5注），'
+        f'合计 10 注 · 按注累计命中球数=红+蓝（≥5球含≥6球）· {track_txt} · '
+        f'选号权重 全量:近10期 = {DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · {PRIZE_NOTE}</div>'
     )
     return note + _render_table(
-        ["#", "模型", "方案", "胆码（5）", "托码（5）", "蓝球", "10注命中<br>≥5球次数", "10注命中<br>≥4球次数"],
+        ["#", "模型", "方案", "胆码（5）", "托码（5）", "蓝球",
+         "命中≥6球<br>次数", "命中≥5球<br>次数", "中奖金额"],
         rows,
     )
 
@@ -1207,10 +1337,11 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         data_stale=data_stale,
     )
 
-    # 胆拖组合（每个模型 5胆5托+1蓝 及其互换共 10 注，回测选命中≥5球次数最大的组合）
+    # 胆拖组合（每个模型 5胆5托+1蓝 及其互换共 10 注；统计列为自 26149 期起的前瞻跟踪）
     dan_tuo_html = _build_dan_tuo_html(
         pred, hist, lh, latest_period, next_period,
         top_by_model=top_by_model, data_stale=data_stale,
+        ledger=data.get("dan_tuo_history"),
     )
 
     # Footer
