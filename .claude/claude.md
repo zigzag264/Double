@@ -35,6 +35,7 @@ double/
 │   ├── lottery_history.json          # 历史开奖数据 + 下期开奖信息
 │   ├── ai_predictions.json           # 当前预测（未开奖期号）
 │   ├── predictions_history.json      # 历史预测对比（已开奖期号）
+│   ├── dan_tuo_history.json          # 胆拖组合前瞻跟踪（每期推荐 + 开奖结算）
 │   └── archive/                      # 备份归档（git 忽略）
 │       ├── ai_predictions_backup_*.json
 │       ├── predictions_history_backup_*.json
@@ -54,6 +55,7 @@ double/
 ├── generate_ai_prediction.py         # 预测自动生成脚本（主入口：集成 10 个统计模型）
 ├── stats_models.py                   # 10 种统计/概率/ML 模型预测（纯标准库，确定性）
 ├── email_content_builder.py          # 邮件内容组装模块（纯函数）
+├── dan_tuo_tracker.py                # 胆拖组合跟踪账本（记录每期推荐、开奖结算）
 ├── email_smtp_utils.py               # SMTP 邮件发送工具（共享模块）
 ├── email_daily_digest.py             # 定时邮件推送主入口（每日）
 ├── email_push_notify.py              # Push 触发邮件通知
@@ -196,7 +198,7 @@ python server.py              # 端口 8080，提供 /api/update 触发爬虫与
 - **触发**: 每天 UTC 14:30（北京时间 22:30）+ 手动
 - **执行**: 先 `fetch_history/fetch_lottery_history.py`，再 `python3 generate_ai_prediction.py`
 - **依赖**: 爬虫需 `requests`, `beautifulsoup4`；预测仅标准库
-- **推送**: `data/lottery_history.json`, `data/ai_predictions.json`, `data/predictions_history.json`, `fetch_history/lottery_data.json`（同一次提交）
+- **推送**: `data/lottery_history.json`, `data/ai_predictions.json`, `data/predictions_history.json`, `data/dan_tuo_history.json`, `fetch_history/lottery_data.json`（同一次提交）
 - **注意**: 抓取与预测在同一工作流/同一次提交中完成，push 邮件不会出现“数据已更新、预测还是上一期”的中间状态
 
 ### 2. `generate-prediction.yml` — 兜底生成预测
