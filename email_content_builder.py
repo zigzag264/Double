@@ -304,15 +304,18 @@ def _build_predictions_html(pred, latest_period="", next_period="", top_by_model
     {table}'''
 
 
-def _render_table(headers, rows, first_align="center"):
+def _render_table(headers, rows, first_align="center", compact=False):
     """渲染统一风格的邮件数据表格。
 
     headers: 列标题列表（首个 first_align、其余左对齐）
     rows: 已拼好的 <tr> 字符串列表
+    compact: 紧凑模式（更小的表头字号与内边距，用于列较多的表格）
     """
+    head_pad = "4px 5px" if compact else "6px 8px"
+    head_size = 10 if compact else 11
     head_cells = "".join(
-        f'<th style="padding:6px 8px;text-align:{first_align if i == 0 else "left"};'
-        f'color:#64748b;font-size:11px;white-space:nowrap">{h}</th>'
+        f'<th style="padding:{head_pad};text-align:{first_align if i == 0 else "left"};'
+        f'color:#64748b;font-size:{head_size}px;white-space:nowrap">{h}</th>'
         for i, h in enumerate(headers)
     )
     return f'''
@@ -787,7 +790,8 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
 def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
                                         top_by_model=None, limit=5, data_stale=False):
     """最奖组合 — 按每个「模型+策略」的历史总中奖金额降序取前 limit 名，
-    展示总中奖金额、总命中球数≥5 / ≥4 的期数，以及该策略对下期未开奖期号的预测号码。"""
+    展示总中奖金额、≥5球/≥4球期数、历史最多命中、红/蓝累计命中、统计期数，
+    以及该策略对下期未开奖期号的预测号码。"""
     stats, _ = _collect_strategy_stats(hist, top_by_model)
     if not stats:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
@@ -839,22 +843,31 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
             f'{html.escape(str(_short_model_name(r["model"])))}·'
             f'{html.escape(str(_short_strategy_name(r["strategy"])))}'
         )
+        stat_style = "padding:4px 4px;text-align:center;font-size:11px;white-space:nowrap;"
         cells = (
-            f'<td style="padding:6px 8px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-size:12px;font-weight:700;color:#b45309;white-space:nowrap">{_format_prize(r["prize"])}</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-size:12px;color:#dc2626;font-weight:600;white-space:nowrap">{r["hit5plus"]} 次</td>'
-            f'<td style="padding:6px 8px;text-align:center;font-size:12px;color:#0f766e;font-weight:600;white-space:nowrap">{r["hit4plus"]} 次</td>'
-            f'<td style="padding:6px 8px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
+            f'<td style="padding:4px 4px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
+            f'<td style="{stat_style}font-weight:700;color:#b45309">{_format_prize(r["prize"])}</td>'
+            f'<td style="{stat_style}color:#dc2626;font-weight:600">{r["hit5plus"]} 次</td>'
+            f'<td style="{stat_style}color:#0f766e;font-weight:600">{r["hit4plus"]} 次</td>'
+            f'<td style="{stat_style}color:#475569">{r["best"]}球</td>'
+            f'<td style="{stat_style}">'
+            f'<span style="color:#dc2626;font-weight:600">{r["redTotal"]}</span>'
+            f'/<span style="color:#2563eb;font-weight:600">{r["blueTotal"]}</span></td>'
+            f'<td style="{stat_style}color:#475569">{r["games"]}期</td>'
+            f'<td style="padding:4px 4px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
         )
         rows.append(_row(i, cells))
 
     pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'前 3 策略 · 命中球数=红+蓝 · {PRIZE_NOTE}{pred_note}</div>'
+        f'前 3 策略 · 命中球数=红+蓝 · ≥5球/≥4球=命中该球数的期数 · '
+        f'最多=单期最多命中球数 · 红/蓝=累计红球/蓝球命中 · 期数=统计期数 · '
+        f'{PRIZE_NOTE}{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "模型·策略", "总中奖金额", "命中≥5球", "命中≥4球", "下期预测号码"], rows
+        ["#", "模型·策略", "中奖金额", "≥5球", "≥4球", "历史最多", "红/蓝", "期数", "下期预测"],
+        rows, compact=True,
     )
 
 
@@ -1320,8 +1333,8 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
     # 每个模型按历史准确率只保留前 3 种策略（排行、分组统计、推荐均按此过滤）
     top_by_model = _top_strategies_by_model(hist)
 
-    # 排行拆分为最新一期 / 历史累计两部分，便于按新顺序排版
-    latest_rank_html, history_rank_html = _build_ranking_parts(
+    # 本期命中共 5 名（历史排行 Top 10 已并入最奖组合的统计列，不再单独展示）
+    latest_rank_html, _ = _build_ranking_parts(
         hist, limit=10, top_by_model=top_by_model
     )
 
@@ -1353,7 +1366,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
 
     # 邮件板块顺序：
     # 最新一期 → 本期命中 Top 5 → 最奖组合 Top 5
-    # → 最佳组合 Top 5 → 历史排行 Top 10 → 模型推荐
+    # → 最佳组合 Top 5 → 模型推荐 → 胆拖组合
     html = f'''
     <div style="max-width:600px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#ffffff;padding:0;color:#1e293b">
       <div style="border-top:4px solid #3b82f6;padding:24px;text-align:center">
@@ -1372,8 +1385,6 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {top_prize_html}
         {_SECTION.format("🏅 最佳组合 Top 5")}
         {best_combo_html}
-        {_SECTION.format("📊 历史排行 Top 10")}
-        {history_rank_html}
         {_SECTION.format("🔮 模型推荐")}
         {_build_predictions_html(pred, latest_period, next_period, top_by_model=top_by_model, data_stale=data_stale, hist=hist)}
         {_SECTION.format("🎟️ 胆拖组合（5胆5托+1蓝 · 互换共10注）")}
