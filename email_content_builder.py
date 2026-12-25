@@ -1370,7 +1370,7 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
 
     # 邮件板块顺序：
     # 最新一期 → 本期命中 Top 5 → 最奖组合 Top 5
-    # → 最佳组合 Top 5 → 模型推荐 → 胆拖组合
+    # → 最佳组合 Top 5 → 胆拖组合 → 模型推荐
     html = f'''
     <div style="max-width:600px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;background:#ffffff;padding:0;color:#1e293b">
       <div style="border-top:4px solid #3b82f6;padding:24px;text-align:center">
@@ -1389,10 +1389,10 @@ def build_html_digest(data, warnings, generated_at, commit_info=None):
         {top_prize_html}
         {_SECTION.format("🏅 最佳组合 Top 5")}
         {best_combo_html}
-        {_SECTION.format("🔮 模型推荐")}
-        {_build_predictions_html(pred, latest_period, next_period, top_by_model=top_by_model, data_stale=data_stale, hist=hist)}
         {_SECTION.format("🎟️ 胆拖组合（5胆5托+1蓝 · 互换共10注）")}
         {dan_tuo_html}
+        {_SECTION.format("🔮 模型推荐")}
+        {_build_predictions_html(pred, latest_period, next_period, top_by_model=top_by_model, data_stale=data_stale, hist=hist)}
       </div>
       <div style="background:#f8fafc;padding:16px 24px;text-align:center;border-top:1px solid #e2e8f0;border-radius:0 0 12px 12px">
         <p style="font-size:12px;color:#94a3b8;margin:0">
