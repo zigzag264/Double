@@ -294,7 +294,7 @@ def generate_predictions() -> Dict[str, Any]:
         "models": all_predictions
     }
 
-    # 胆拖组合前瞻跟踪：结算已开奖的往期记录，并记录本期各模型的 5胆5托+1蓝 推荐
+    # 胆拖组合前瞻跟踪：结算已开奖的往期记录，并记录本期各模型的 5胆3托+5蓝 推荐
     try:
         history = {"predictions_history": []}
         if os.path.exists(PREDICTIONS_HISTORY_FILE):
