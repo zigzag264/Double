@@ -790,8 +790,8 @@ def _build_best_combinations_html(hist, ai_pred=None, latest_period="", top_by_m
 def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
                                         top_by_model=None, limit=5, data_stale=False):
     """最奖组合 — 按每个「模型+策略」的历史总中奖金额降序取前 limit 名，
-    展示总中奖金额、≥5球/≥4球期数、历史最多命中、红/蓝累计命中、统计期数，
-    以及该策略对下期未开奖期号的预测号码。"""
+    展示总中奖金额、5/4/max（≥5球期数/≥4球期数/单期最多命中球数）、
+    红/蓝/期数（累计红球/蓝球/统计期数），以及该策略对下期未开奖期号的预测号码。"""
     stats, _ = _collect_strategy_stats(hist, top_by_model)
     if not stats:
         return '<p style="color:#94a3b8;font-size:13px;padding:12px">(暂无命中记录)</p>'
@@ -843,31 +843,36 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
             f'{html.escape(str(_short_model_name(r["model"])))}·'
             f'{html.escape(str(_short_strategy_name(r["strategy"])))}'
         )
-        stat_style = "padding:4px 4px;text-align:center;font-size:11px;white-space:nowrap;"
+        stat_style = "padding:6px 8px;text-align:center;font-size:12px;white-space:nowrap;"
         cells = (
-            f'<td style="padding:4px 4px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
+            f'<td style="padding:6px 8px;font-size:11px;font-weight:600;color:#1e293b;white-space:nowrap">{combo}</td>'
             f'<td style="{stat_style}font-weight:700;color:#b45309">{_format_prize(r["prize"])}</td>'
-            f'<td style="{stat_style}color:#dc2626;font-weight:600">{r["hit5plus"]} 次</td>'
-            f'<td style="{stat_style}color:#0f766e;font-weight:600">{r["hit4plus"]} 次</td>'
-            f'<td style="{stat_style}color:#475569">{r["best"]}球</td>'
+            f'<td style="{stat_style}">'
+            f'<span style="color:#dc2626;font-weight:600">{r["hit5plus"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#0f766e;font-weight:600">{r["hit4plus"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#475569;font-weight:600">{r["best"]}</span></td>'
             f'<td style="{stat_style}">'
             f'<span style="color:#dc2626;font-weight:600">{r["redTotal"]}</span>'
-            f'/<span style="color:#2563eb;font-weight:600">{r["blueTotal"]}</span></td>'
-            f'<td style="{stat_style}color:#475569">{r["games"]}期</td>'
-            f'<td style="padding:4px 4px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#2563eb;font-weight:600">{r["blueTotal"]}</span>'
+            f'<span style="color:#cbd5e1">/</span>'
+            f'<span style="color:#475569;font-weight:600">{r["games"]}</span></td>'
+            f'<td style="padding:6px 8px;white-space:nowrap;font-size:11px">{numbers_html}</td>'
         )
         rows.append(_row(i, cells))
 
     pred_note = "" if pred_valid else " · 下期预测已过期"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'前 3 策略 · 命中球数=红+蓝 · ≥5球/≥4球=命中该球数的期数 · '
-        f'最多=单期最多命中球数 · 红/蓝=累计红球/蓝球命中 · 期数=统计期数 · '
-        f'{PRIZE_NOTE}{pred_note}</div>'
+        f'前 3 策略 · 命中球数=红+蓝 · '
+        f'5/4/max=命中≥5球期数/≥4球期数/单期最多命中球数 · '
+        f'红/蓝/期数=累计红球/蓝球/统计期数 · {PRIZE_NOTE}{pred_note}</div>'
     )
     return note + _render_table(
-        ["#", "模型·策略", "中奖金额", "≥5球", "≥4球", "历史最多", "红/蓝", "期数", "下期预测"],
-        rows, compact=True,
+        ["#", "模型·策略", "中奖金额", "5/4/max", "红/蓝/期数", "下期预测"],
+        rows,
     )
 
 
