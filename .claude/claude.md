@@ -275,7 +275,7 @@ python stats_models.py --output x.json    # 写入临时 JSON 供检查
 `email_content_builder.py`（纯函数模块）:
 - `load_data()` — 加载 3 个 JSON 数据源（独立异常隔离）
 - `validate_data()` — 返回 `(errors, warnings)`
-- `build_html_digest()` — 渲染邮件正文（最新一期 / 单球命中 / 本期命中 Top 8 / 历史排行 / 最佳组合 / 模型推荐 / 遗漏预测）
+- `build_html_digest()` — 渲染邮件正文（最新一期 / 本期命中 Top 5 / 最奖组合 Top 5 / 胆拖组合（5胆3托+5蓝）/ 模型推荐）
 
 **环境变量**（详见 `.env.example`）:
 ```
