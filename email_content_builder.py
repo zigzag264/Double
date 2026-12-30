@@ -701,7 +701,7 @@ def _build_top_prize_combinations_html(hist, ai_pred=None, latest_period="",
 DAN_TUO_DAN_COUNT = 5       # 胆码个数
 DAN_TUO_TUO_COUNT = 3       # 托码个数
 DAN_TUO_BLUE_COUNT = 5      # 蓝球个数
-DAN_TUO_POOL_SIZE = 11      # 候选红球池大小（供回测搜索）
+DAN_TUO_POOL_SIZE = 11      # 候选胆码池大小（上期未出红球中按票数取前 N，供回测搜索）
 DAN_TUO_RECENT_DRAWS = 10   # 近十期窗口
 DAN_TUO_FULL_WEIGHT = 7     # 全量数据权重
 DAN_TUO_RECENT_WEIGHT = 3   # 近十期数据权重
@@ -769,10 +769,13 @@ for _b in (0, 1):
     )
 
 
-def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_votes):
+def _search_best_dan_tuo(dan_pool, tuo_pool, blue_candidates, draw_masks,
+                         red_votes, blue_votes):
     """在候选池内回测搜索 5胆3托+5蓝（15 注单式），力争命中 5 球次数最大。
 
-    胆拖 = 5 胆 + 3 托（每注 = 5 胆 + 1 托，共 3 注红球组合）× 5 蓝球 = 15 注单式。
+    选号约束：胆码只从 dan_pool（上期未开出的红球）中选 5 个；托码只从
+    tuo_pool（上期开出的 6 个红球）中选 3 个；蓝球只从 blue_candidates
+    （上期蓝球以外的号码）中选 5 个。共 3 注红球组合 × 5 蓝球 = 15 注单式。
     逐期统计这 15 注单式的命中球数（红球 + 蓝球）。对每组胆码/托码，5 个蓝球取
     加权命中贡献最高的 5 个。评分按「全量期均命中数 × 7 + 近十期期均命中数 × 3」
     加权（两者按期数归一化，避免窗口期数不同导致权重失衡），以命中≥5球为主
@@ -780,19 +783,19 @@ def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_vote
     返回 (dan, tuo, blues, hit5, hit4)。
     """
     best = None
-    nums = [int(b) for b in pool]
+    dan_nums = [int(b) for b in dan_pool]
+    tuo_nums = [int(b) for b in tuo_pool]
     n_draws = len(draw_masks)
     recent_n = min(DAN_TUO_RECENT_DRAWS, n_draws)
     t5_miss, t4_miss = _BET_TABLES[0]
     t5_hit, t4_hit = _BET_TABLES[1]
-    for dan in itertools.combinations(nums, DAN_TUO_DAN_COUNT):
+    for dan in itertools.combinations(dan_nums, DAN_TUO_DAN_COUNT):
         dan_mask = 0
         dan_votes = 0
         for n in dan:
             dan_mask |= 1 << (n - 1)
             dan_votes += red_votes.get(f"{n:02d}", 0)
-        rest = [n for n in nums if n not in dan]
-        for tuo in itertools.combinations(rest, DAN_TUO_TUO_COUNT):
+        for tuo in itertools.combinations(tuo_nums, DAN_TUO_TUO_COUNT):
             tuo_mask = 0
             tuo_votes = 0
             for n in tuo:
@@ -856,12 +859,15 @@ def _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_vote
 def compute_dan_tuo_recommendations(models, hist, lottery_history, top_by_model=None):
     """为给定模型列表逐个计算 5胆3托+5蓝 推荐（回测选 15 注命中≥5球次数最大）。
 
-    候选红球按该模型前 3 策略的当前预测票数排序，不足 11 个时用该模型
-    历史预测红球频率补齐；候选蓝球为全部 16 个蓝球（前 3 策略票数用于
-    回测并列时的排序）。在候选池内回测全部开奖历史，按「全量期均命中≥5球 × 7 +
-    近十期期均命中≥5球 × 3」加权（全量:近10期 = 7:3），选加权值最大的
-    5胆3托+5蓝。
-    返回 [{model_id, model_name, dan, tuo, blues}, ...]；无开奖历史时返回 []。
+    选号策略（以上期开奖为界）：
+      - 托码（3 个）：只从上期开奖的 6 个红球中选择
+      - 胆码（5 个）：只从上期未开出的红球（27 个）中选择；候选池按该模型
+        前 3 策略的当前预测票数排序取前 11 个（不足时用该模型历史预测红球频率补齐）
+      - 蓝球（5 个）：只从上期蓝球以外的 15 个蓝球中选择（前 3 策略票数用于
+        回测并列时的排序）
+    在候选池内回测全部开奖历史，按「全量期均命中≥5球 × 7 + 近十期期均命中≥5球 × 3」
+    加权（全量:近10期 = 7:3），选加权值最大的 5胆3托+5蓝。
+    返回 [{model_id, model_name, dan, tuo, blues}, ...]；无开奖历史或上期数据时返回 []。
     """
     draw_masks = _draw_masks(lottery_history)
     if not draw_masks:
@@ -870,6 +876,34 @@ def compute_dan_tuo_recommendations(models, hist, lottery_history, top_by_model=
         top_by_model = _top_strategies_by_model(hist)
     all_reds = _all_red_numbers()
     all_blues = [f"{n:02d}" for n in range(1, 17)]
+
+    # 上期开奖号码：红球 6 个（供托码候选），其余红球供胆码候选；蓝球排除上期蓝球
+    draws = (lottery_history or {}).get("data") or []
+    if not draws:
+        return []
+    latest_draw = draws[0]
+    last_reds = set()
+    for b in latest_draw.get("red_balls", []):
+        try:
+            n = int(b)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= n <= 33:
+            last_reds.add(f"{n:02d}")
+    if not last_reds:
+        return []
+    last_blue = ""
+    try:
+        bn = int(latest_draw.get("blue_ball"))
+        if 1 <= bn <= 16:
+            last_blue = f"{bn:02d}"
+    except (TypeError, ValueError):
+        pass
+
+    tuo_universe = sorted(last_reds, key=int)
+    dan_universe = [b for b in all_reds if b not in last_reds]
+    blue_universe = [b for b in all_blues if b != last_blue]
+
     entries = []
     for order, m in enumerate(models or []):
         model_id = m.get("model_id") or m.get("model_name", "")
@@ -886,15 +920,21 @@ def compute_dan_tuo_recommendations(models, hist, lottery_history, top_by_model=
                 blue_votes[b] = blue_votes.get(b, 0) + 1
 
         hist_freq = _model_pred_frequency(hist, model_id, top_by_model)
-        pool = sorted(
-            all_reds,
+        dan_pool = sorted(
+            dan_universe,
             key=lambda b: (-red_votes.get(b, 0), -hist_freq.get(b, 0), int(b)),
         )[:DAN_TUO_POOL_SIZE]
+        tuo_pool = sorted(
+            tuo_universe,
+            key=lambda b: (-red_votes.get(b, 0), -hist_freq.get(b, 0), int(b)),
+        )
         blue_candidates = sorted(
-            all_blues, key=lambda b: (-blue_votes.get(b, 0), int(b))
+            blue_universe, key=lambda b: (-blue_votes.get(b, 0), int(b))
         )
 
-        found = _search_best_dan_tuo(pool, blue_candidates, draw_masks, red_votes, blue_votes)
+        found = _search_best_dan_tuo(
+            dan_pool, tuo_pool, blue_candidates, draw_masks, red_votes, blue_votes
+        )
         if not found:
             continue
         dan, tuo, blues, _, _ = found
@@ -911,29 +951,30 @@ def compute_dan_tuo_recommendations(models, hist, lottery_history, top_by_model=
 def evaluate_dan_tuo_entry(entry, actual_result):
     """按实际开奖统计一组 5胆3托+5蓝（共 15 注单式）的结果。
 
-    每注 = 5 胆 + 1 托 + 1 蓝球（3 注红球组合 × 5 蓝球 = 15 注）。
-    每注命中球数 = 红球命中 + 蓝球命中（0/1）。返回：
+    每注 = 5 胆 + 1 托 + 1 蓝球（3 注红球组合 × 5 蓝球 = 15 注）。返回：
       hit5       — 15 注中命中 ≥5 球的注数
-      total_hits — 15 注命中球数合计
+      total_hits — 推荐命中的开奖球数（胆/托红球并集命中 + 蓝球是否命中，
+                   同一开奖球只计一次，范围 0~7，不按 15 注重复累计）
       prize      — 15 注中奖金额合计（按 PRIZE_RULES 估算）
     """
-    dan = list(entry.get("dan") or [])
+    dan_set = set(entry.get("dan") or [])
     tuo = list(entry.get("tuo") or [])
     blues = list(entry.get("blues") or [])
     actual = actual_result or {}
     actual_reds = set(actual.get("red_balls", []))
     actual_blue = actual.get("blue_ball", "")
-    red_bets = [set(dan) | {x} for x in tuo]
-    hit5 = total_hits = prize = 0
+    red_bets = [dan_set | {x} for x in tuo]
+    hit5 = prize = 0
     for red_bet in red_bets:
         red_hits = len(red_bet & actual_reds)
         for blue in blues:
             blue_hit = bool(blue) and blue == actual_blue
-            total = red_hits + (1 if blue_hit else 0)
-            if total >= 5:
+            if red_hits + (1 if blue_hit else 0) >= 5:
                 hit5 += 1
-            total_hits += total
             prize += _prize_for_hit(red_hits, blue_hit)
+    red_covered = len((dan_set | set(tuo)) & actual_reds)
+    blue_covered = 1 if actual_blue and actual_blue in blues else 0
+    total_hits = red_covered + blue_covered
     return {"hit5": hit5, "total_hits": total_hits, "prize": prize}
 
 
@@ -954,7 +995,8 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
 
     推荐来自胆拖跟踪账本（自 26149 期起每期记录一次；账本缺当前期或为旧规则
     记录时按当前预测现算回退）。统计列为前瞻跟踪结果：自跟踪起已开奖各期，
-    15 注单式的命中 ≥5球 次数、总命中球数/期数/总金额；尚无已开奖记录时显示 —。
+    15 注单式的命中 ≥5球 次数、推荐覆盖开奖球数（总命中球数，每球计一次）
+    /期数/15注累计总金额；尚无已开奖记录时显示 —。
     """
     if not pred or not pred.get("models"):
         return '<p style="color:#94a3b8;font-size:13px">(暂无预测数据)</p>'
@@ -1078,9 +1120,10 @@ def _build_dan_tuo_html(pred, hist, lottery_history, latest_period="", next_peri
         track_txt = f"第 {cur_index} 期，待开奖"
     note = (
         f'<div style="font-size:12px;color:#64748b;margin-bottom:6px">'
-        f'目标期号 {target} · 5胆3托+5蓝，共 15 注 · '
+        f'目标期号 {target} · 5胆3托+5蓝（胆=上期未出红球，托=上期红球，蓝=上期蓝以外），共 15 注 · '
         f'自 {start_period} 期起跟踪（{track_txt}）· '
-        f'总命中球数/期数/总金额 = 15 注累计 · '
+        f'总命中球数=每期推荐覆盖开奖球数（每球计一次）· 期数=已结算期数 · '
+        f'总金额=15 注累计 · '
         f'权重 全量:近10期={DAN_TUO_FULL_WEIGHT}:{DAN_TUO_RECENT_WEIGHT} · {PRIZE_NOTE}</div>'
     )
     return note + _render_table(
